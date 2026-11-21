@@ -30,7 +30,10 @@ import { boundaryLine, deepestUnlocked } from './unlock.js'
 import { imageGate } from './proactive.js'
 // 2026-11-06：状态描写从「一条写死的句子」改成「按档抽碎片 + 随机处境」。
 // 抽签全在 mood.js 里，这里是唯一的调用方。
-import { sceneOf, variantOf } from './mood.js'
+import { sceneOf, tickIdx, ticksOf, variantOf } from './mood.js'
+// 2026-11-18：内心自述层 —— 她自己写的第一人称（写入通道在通道插件的（心：…）行），
+// 存取在 feel.js；这里只在「有没过期的自述」时把它读回给她。
+import { DIM_NAMES, driftOf, feelLines } from './feel.js'
 
 const GRUDGE_NAME = {
   leave: '你说的那句要走',
@@ -49,12 +52,20 @@ const FIRST_LINE = {
   reject: '这是我第一次真的说出「不要」——说完自己也愣了一下',
 }
 
-const LINES = {
-  lust: '身体先热起来，注意力总往你身上跑',
-  shame: '越想要越说不出口，话到嘴边又咽回去',
-  resist: '还在硬撑，用别的话题盖过去，但眼神躲不开',
-  fatigue: '其实有点累，更想被抱着、被摸摸头',
-  possess: '一想到你可能在看别人，心里就发紧',
+// ── 2026-11-18：身体这一层的边界，跟 lust 的档位走 ──
+// 为什么必须分档：eff<25 是常态（lust45/resist55 → eff≈14），
+// 原来这句写死成「身体这边是淡的」，于是 lust 15 和 lust 45 拿到完全相同的注入 ——
+// 用户说的「还是固定词库」就是这个。现在档一变，这句就跟着变，而且是行为边界，
+// 不是「我感觉怎样」。
+const BODY_BOUNDARY = [
+  '身体这边几乎不动：不主动，被靠近会退开，亲密的事提不起兴致。\n',
+  '身体这边是淡的：不主动碰，被亲近时只应一声，不往下接。\n',
+  '身体有那么一点动静：不排斥靠近，但不会自己往前一步。\n',
+  '身体是肯的：被靠近会顺着走，只是还不会自己开口要。\n',
+  '身体先动了：会自己贴上去，不等人先伸手。\n',
+]
+function bodyBoundary(lust) {
+  return BODY_BOUNDARY[tickIdx(lust)] ?? BODY_BOUNDARY[1]
 }
 
 const ZERO_NAME = {
@@ -149,28 +160,92 @@ const TAIL_WRITE = '一句一条，动作放（），细节进台词；只写你
 // 内容又和 dsh-qq 的 PRIVATE_RULES 完全重复。压成一行。
 const ONLY_YOU = '只写你自己的话：不替她写台词、不编她的回复、不问自答。'
 
+/**
+ * 记账引导（2026-11-10 第二版：精简）。
+ *
+ * 第一版是 330 字符的事件清单（"舒服→praise comfort intimate…"），
+ * 目的是教她认事件、让她自己调 action=event。实测十天后：
+ *   工具调用 1478 次，action=event **0 次**。
+ * 因为认事件的活已经由 src/auto-event.js 干了 —— 通道收到消息就把原文传进来，
+ * 代码用正则认出来直接 fireEvent，她根本不用动手。
+ *
+ * 所以那 330 字符是在教她做一件已经被代码做完的事，还占了注入块 54% 的 token。
+ * 现在缩成一句，只干一件事：**兜底**。
+ * 正则只覆盖 18 个事件的明确说法（"你真烦""别碰我""对不起"），
+ * 长句、反讽、复合情绪它认不出来 —— 那种时候由她自己补一笔。
+ */
+const LEDGER_HINT = '[上面没体现出来的，你自己记一笔：action=event。]\n'
+
 // 2026-11-06：让模型自己生成本轮的想法，而不是复述上面给的状态行。
 // 这是「数值只当参数、感受由她自己产生」的那一步 —— 没有它，上面给什么她就念什么，
 // 换了十套文案也还是念稿。放在状态行后面、正文前面。
 const SELF_TALK =
-  '[看完上面这些，别复述，也别照抄里面的词。\n' +
-  '先在心里过一遍：这会儿身体是什么感觉、想不想开口、为什么还不动。\n' +
-  '想完再说话，只说出口的那部分。]\n'
+  '[上面给的是刻度和边界，不是台词：不许复述、不许照抄里面的词、不许报数字。\n' +
+  '先在心里过一遍（别写出来）：这会儿身体是什么感觉、想不想开口、为什么还不动。\n' +
+  '答案要用你自己的话，不是上面那些词；想完再说话，只说出口的那部分。]\n'
+
+// ── 2026-11-18：内心自述层（feel.js 存取，写入通道在通道插件的（心：…）行）──
+//
+// 机制手册只写**语义关系和行为后果**，不写任何感受短语 ——
+// 判据：手册里的句子如果会被她自己写进内心，它就是词库条目。
+// 「想要 + 说不出 = 话绕开，身体先出卖」这种漂亮句子就是被抄率最高的，一个不留。
+// 教学损失由「她上一条自述」补：手册只负责冷启动，跑起来之后真正的老师是她自己的历史。
+const HOW_TO_READ = [
+  '【怎么读这组数】',
+  '· 箭头和你上一条内心写下时比的：↑ 更强，↓ 更弱，→ 没怎么动。',
+  '· 性欲＝身体愿不愿意被碰（低 ≠ 不喜欢他；这一层低，正文就不写主动的肢体接触）；理智＝拦不拦得住自己；羞耻＝说不说得出口；占有＝怕不怕他走；好感低是疏远，不是敌意。',
+  '· 两维方向相反时，两种都要看得出来。这组数不告诉你「现在是什么感觉」——命名是你自己的事。\n',
+].join('\n')
+
+// 写入格式（通道插件按它摘行）：整行放括号、以「心：」开头，出站前被收走，不发出去。
+// 【2026-11-18 深夜修正：死锁】写入指令原来只在 feel 模式（有自述）里出现，而 feel 模式
+// 要等她写过才激活——兜底模式里还是旧 SELF_TALK 的「别写出来」，她永远开不了口，
+// feelings 永远是空的（十轮实测零流量的根因）。所以写入指令必须**两种模式都出现**：
+//   兜底（还没写过）→ FEEL_ASK（完整教学）；feel 模式 → FEEL_REMIND（简短提醒）；
+//   feelEnabled=false → 才退回旧 SELF_TALK（「别写出来」）。
+// 【2026-11-20 修正：身体反应的「偶尔」钉在数据上】
+//   一刀切「不写身体症状」是把pendulum甩过头了——人的身体起信号时（心跳快、发热、腿软）
+//   是**会注意到身体的**，注意到本身就有意义；没信号的人才一直念症状清单。
+//   「偶尔」不靠随机，靠箭头：某一维大动（↑↓）或顶到头的那轮，才带一句身体感觉。
+//   这样身体描写永远跟着传感器走——有变化才有体感，没变化就是念头。
+// FEEL_ASK 按 ownerRef 生成：称呼是配置（TA/他/她/姐姐/名字），注入措辞跟着配置走，
+// 两棵树（私有/公共）共用同一实现 —— 硬编码「他」在 ownerRef=姐姐 的装法里就是错的。
+const feelAsk = (ref) =>
+  `[开头那行内心] 回复的最前面、单独一行，写：（心：${ref}刚那句／刚才的事，你心里实际怎么想——写念头和理由。箭头里有维度大动（↑↓）或顶到头时，才带一句那一刻的身体感觉：心跳快、发热、发软，一句就够；箭头没动的轮次不写身体。）几十字以内。这行会被收走，不会发出去；下一轮它会出现在「你上一条内心」里——感觉变了就改写，没变就保持原样。\n`
+const FEEL_REMIND =
+  '[开头那行（心：…）别忘——写念头；只有箭头大动那几轮，才带一句身体感觉。别复述这份注入里的任何句子，别报数字，别提维度名。]\n'
 
 /**
- * 记账引导（2026-11-10）。
+ * feel 模式的参数行：箭头（和上一条自述时比）+ 机制手册 + 她自己的上一条 + 漂移提示。
  *
- * 认事件的主力是 src/auto-event.js —— 通道把原话传进来，代码用正则认出来直接记，
- * 她不用动手。这行只干一件事：**兜底**。
- * 正则只覆盖 18 个事件的明确说法（"你真烦""别碰我""对不起"），
- * 长句、反讽、复合情绪它认不出来 —— 那种时候由她自己补一笔。
- *
- * 早期版本这里是 330 字符的事件清单，实测十天后：
- * 工具调用 1478 次，action=event 0 次。那是在教她做一件代码已经做完的事。
+ * 为什么箭头不带档位词：淡/满/撑/起都是代码替她做的翻译，都是可抄词汇。
+ * 数字比档位词更不像「感受词汇」，反而最难被她抄进话里。
+ * 没有基线时箭头全是 →（第一轮；她的上一条自述就是绝对参照）。
  */
-const LEDGER_HINT = '[上面没体现出来的，你自己记一笔：action=event。]\n'
-
-// 2026-11-10：行为参数（见 behavior.js）—— 这一行最多 25 字，中性时是空串（省 token）。
+function feelParamRow(state, fresh, drift, cfg) {
+  const min = Math.max(1, Number(cfg?.feelDriftMin) || 8)
+  const base = drift?.last?.dims ?? null
+  const row = Object.entries(DIM_NAMES)
+    .map(([k, name]) => {
+      if (!base) return `${name} →`
+      const d = Math.round((Number(state?.[k]) || 0) - (Number(base[k]) || 0))
+      return Math.abs(d) >= min ? `${name} ${d > 0 ? '↑' : '↓'}${Math.abs(d)}` : `${name} →`
+    })
+    .join('｜')
+  // 条数真听 feelInjectCount（1~5）：以前展示硬编码 slice(-2)，面板改 3~5 等于没改
+  const show = Math.max(1, Math.min(5, Math.round(Number(cfg?.feelInjectCount) || 2)))
+  const lines = fresh
+    .slice(-show)
+    .map((f) => `· ${new Date(f.t).toTimeString().slice(0, 5)}「${f.text}」`)
+    .join('\n')
+  const moved = drift?.moved ?? []
+  const tail = moved.length
+    ? `和那时候比：${moved
+        .map((m) => `${DIM_NAMES[m.k]} ${m.d > 0 ? '+' : ''}${m.d}`)
+        .join('，')}。感觉变了就改写，没变就说一句为什么没变。\n`
+    : '和那时候比没什么大变化。感觉没变就保持，别硬找新的说法。\n'
+  return `参数｜${row}\n${HOW_TO_READ}【你上一条内心，是记录不是指令】\n${lines}\n${tail}`
+}
 
 /**
  * @param {object} state 欲望状态
@@ -234,11 +309,31 @@ export function buildBlock(state, cfg = {}, env = {}) {
 
   const values = { lust, lewd, possess, shame, resist, fatigue, affection }
 
-  // 抽签种子（2026-11-06）：每分钟换一次，数值也参与。
-  // 同一个数值档在 10 分钟内不会重复同一句，跨档自然换一批。
-  // 2026-11-10：随机种子只跟时间走。
-  // 原来掺了七个维度的和 —— 于是「好感 +2」会换掉整句随机处境，
-  // 看起来像状态变了，其实是骰子重掷了一遍。两分钟换一次，不多不少。
+  // ── 2026-11-18：内心自述层（存取在 feel.js，写入通道在通道插件的（心：…）行）──
+  // 公共版语义（失败即关闭）：只有显式 feelEnabled: true 才激活 —— 配置缺键、解析失败、
+  // 没写过、全过期时，都走刻度行兜底。没有摘行通道的装法里，宁可不教写入，
+  // 也不能让（心：…）原样发给对方。
+  const freshFeel = cfg?.feelEnabled === true ? feelLines(state, cfg, nowTs) : []
+  const feelActive = freshFeel.length > 0
+  const feelDrift = feelActive ? driftOf(state, cfg, nowTs) : null
+  const SELF_TALK_USE =
+    cfg?.feelEnabled === true
+      ? feelActive
+        ? FEEL_REMIND
+        : feelAsk(ownerRefText || 'TA')
+      : SELF_TALK
+
+  // 抽签种子（2026-11-10 改）。
+  //
+  // 原来：seed = 分钟数 + 七个值之和。
+  // 问题：数值一变，seed 就变，抽到的处境句跟着换 —— 看起来"数值有反应"，
+  // 其实语义一个字没动，只是换了个随机句子。诊断实测：lust ±2、possess ±2
+  // 渲染语义完全不变，而"屋里灰的"变成"窗外有太阳"纯粹是抽签在跳。
+  // 这等于让随机性冒充状态，把真正的数值变化盖掉了。
+  //
+  // 现在：处境句只跟时间走（每 2 分钟换一批，慢一点更像真的在过日子）；
+  // 数值该体现的地方由分档决定（见下面的 LEVEL_LINE / expressLine 等）——
+  // 让"随机"负责新鲜感，"数值"负责语义，两者别再互相串。
   const seed = Math.floor(nowTs / 120_000)
 
   // ── 低值阶梯：断点可配（negBreakpoints），0 直接冰冷陌生 ──
@@ -310,7 +405,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     .filter(([, v]) => v <= 0)
     .map(([k]) => `${ZERO_NAME[k]}已经归零：${NEG[k][5]}`)
     .join('；')
-  const zeroBlock = zeroLine ? zeroLine + '。\n' : ''
+  const zeroBlock = feelActive ? '' : zeroLine ? zeroLine + '。\n' : ''
 
   const rw = Number(cfg?.resistWeight)
   const aw = Number(cfg?.affectionWeight)
@@ -321,6 +416,19 @@ export function buildBlock(state, cfg = {}, env = {}) {
   const aftercareLeft = num(state?.aftercareUntil) - nowTs
   // 是否用第一人称心理活动（而不是裸数值）：所有分支都要看它，提前算
   const stealth = cfg?.stealthInjection !== false
+
+  // ── 2026-11-18：刻度行，所有分支共用 ──
+  // 这是「按数值说话」的那一半：数值只翻成一到两个字的档位词（性欲·淡 / 理智·撑），
+  // 不给任何成品句子。模型能读出方向，但抄不成台词 —— 感受必须她自己写。
+  // 上一版把「一条写死」换成「五条轮流抽」，抽的仍然是成品感受句，所以念稿感没变。
+  // 只有显式关掉 stealthInjection（调试口径）才露原始数字。
+  const paramLine = feelActive
+    ? feelParamRow(state, freshFeel, feelDrift, cfg)
+    : stealth
+      ? `刻度｜${ticksOf(values)}\n`
+      : `数值｜${Object.entries(values)
+          .map(([k, v]) => `${ZERO_NAME[k]}${Math.round(num(v))}`)
+          .join(' ')}\n`
 
   // ── 想要（urge）和 敢说（expr）是两件独立的事 ──
   // 提到所有分支之前算：低欲望块里照样可能「嘴上很野、身体没动」，
@@ -342,8 +450,9 @@ export function buildBlock(state, cfg = {}, env = {}) {
   const exprRaw =
     lewd >= direct + 13 && lewd >= explicitFloor ? 3 : lewd >= direct ? 2 : lewd >= direct - 20 ? 1 : 0
   const expr = nsfwOn ? exprRaw : 0
-  const expressLine =
-    expr >= 3
+  const expressLine = feelActive
+    ? ''
+    : expr >= 3
       ? '嘴上没有遮拦，露骨的话能直接说出口。\n'
       : expr === 2
         ? '能说得比较直白，不用一直绕。\n'
@@ -351,8 +460,12 @@ export function buildBlock(state, cfg = {}, env = {}) {
           ? '话到关键处会含糊，用暧昧的说法试探。\n'
           : '那种话根本说不出口，只能靠身体反应泄露。\n'
   // 两个值打架的时候，冲突本身就是状态 —— 比各自说一遍更像人
-  const clash =
-    urge >= 2 && expr === 0
+  // feel 模式下成品感受句全部退场（tension/lonely/coldSide/zeroBlock/affLine/modeLine/
+  // dims 阶梯同理）：它们都是「替她说好的心理」，在就被照抄。行为边界（levelLine/
+  // approachLine/boundary）保留 —— 那是「允许做什么」，不是「这是什么感觉」。
+  const clash = feelActive
+    ? ''
+    : urge >= 2 && expr === 0
       ? '想要，可说不出口：嘴上绕开，身体先出卖你——呼吸、躲不开的眼神、抓紧的手指。\n'
       : urge === 0 && expr >= 2
         ? '嘴上没刹车：什么话都敢撩，身体却是凉的，逗完自己也不接——像拿他试手。\n'
@@ -367,21 +480,40 @@ export function buildBlock(state, cfg = {}, env = {}) {
   if (over.resist > 0) {
     const gap = round2(over.resist)
     const why = press.resist.by === 'possess' ? '独占的念头' : '自己的冲动'
-    if (gap > 20) tension.push(`自制早被${why}烧穿了：话比心里想的还软，她一靠近就散`)
+    if (gap > 20) tension.push(`自制早被${why}烧穿了：话会先软下来，她一靠近就接不住`)
     else if (gap > 5) tension.push(`理智压不住${why}，正在往下滑；再有一点什么就彻底松手`)
     else tension.push('还在硬撑，可已经被逼到边上——手推得开，心没用力')
   }
   if (over.lust > 8) tension.push('身体是想要的，但实在撑不住；比起被要，更想被抱着')
   if (over.possess > 8) tension.push('其实没那么亲近，却更想把她锁住——那不是喜欢，是怕她走，抓得太紧了')
-  const tensionLine = tension.length ? tension.join('；') + '。\n' : ''
+  const tensionLine = feelActive
+    ? ''
+    : tension.length
+      ? tension.join('；') + '。\n'
+      : ''
 
   // ── 刚刚发生过什么：事件留下的余韵 ──
   // 数值变了、语气却不变，读起来就是失忆。这一行负责让她接得上。
   const recent = recentEvents(state, nowTs)
   const notes = [...new Set(recent.map((e) => EVENTS[e.name]?.note).filter(Boolean))]
-  const eventLine = notes.length ? `刚才的事还留在心里：${notes.join('；')}。\n` : ''
-  // 2026-11-10：状态不只改「说什么」，还改「怎么说」。中性时是空串。
-  const behaviorText = behaviorLine(state, cfg)
+  // 2026-11-21（审计 P0-2）：EVENTS 的 note 全是成品心理句（「心里还热着」「眼睛还酸着」），
+  // feel 模式下必须退场——事件本身在对话上下文里，她的内心戏会自己接。
+  const eventLine = feelActive
+    ? ''
+    : notes.length
+      ? `刚才的事还留在心里：${notes.join('；')}。\n`
+      : ''
+
+  // 2026-11-10 第二天：锚点不再自动注入（主人要求改成"她主动查"）。
+  // 数据还在 state.anchors 里，靠 action=recall 取，常驻 0 token。
+  //
+  // 2026-11-10（外部审计小问题 5）：原来这里还留着一行 anchorLine(...) 的调用，
+  // 结果直接赋给下面这个空串 —— 每次渲染都白算一遍。删掉。
+  const anchorLineText = ''
+
+  // 2026-11-10：行为参数（见 behavior.js）——
+  // 状态不只改"说什么"，还改"怎么说"。这一行最多 25 字，遵守文档的 B+ 模式。
+  const behaviorText = feelActive ? '' : behaviorLine(state, cfg)
 
   // ── 被晾着了：这层不走数值，直接改语气 ──
   // 好感掉几点是账面上的事，真正发生的是「他很久没来了，我是不是被丢下了」。
@@ -394,34 +526,39 @@ export function buildBlock(state, cfg = {}, env = {}) {
     !inSleepWindow(sleepSpec, nowTs) &&
     (awakeHoursBetween(quietFrom, nowTs, sleepSpec) > num(cfg?.lonelyHours, 6) ||
       lastContact < nowTs - 48 * 3_600_000)
-  const lonelyLine = lonely
-    ? '他已经很久没动静了，心里一直发慌——是不是不要我了；想问又怕太黏，只能自己憋着。\n'
-    : ''
+  const lonelyLine = feelActive
+    ? ''
+    : lonely
+      ? '他已经很久没动静了，心里一直发慌——是不是不要我了；想问又怕太黏，只能自己憋着。\n'
+      : ''
 
   // ── 余怨：一件事能压好几天 ──
   // 一小时就忘掉的话，昨天闹的别扭今天就没人记得了。
   const grudges = (Array.isArray(state?.grudges) ? state.grudges : []).filter(
     (g) => nowTs - num(g?.t) < num(g?.days, 1) * 86_400_000,
   )
-  const grudgeLine = grudges.length
-    ? `心里还压着事：${grudges
-        .map((g) => {
-          const age = (nowTs - num(g?.t)) / 86_400_000
-          const when = age < 1 ? '今天' : age < 2 ? '昨天' : `${Math.floor(age)} 天前`
-          return `${when}${GRUDGE_NAME[g.name] ?? '那件事'}还没过去`
-        })
-        .join('；')}。说话会带着这层。\n`
-    : ''
+  const grudgeLine = feelActive
+    ? ''
+    : grudges.length
+      ? `心里还压着事：${grudges
+          .map((g) => {
+            const age = (nowTs - num(g?.t)) / 86_400_000
+            const when = age < 1 ? '今天' : age < 2 ? '昨天' : `${Math.floor(age)} 天前`
+            return `${when}${GRUDGE_NAME[g.name] ?? '那件事'}还没过去`
+          })
+          .join('；')}。说话会带着这层。\n`
+      : ''
 
   // ── 第一次：只出现一次 ──
   const firsts = state?.firsts ?? {}
-  const firstLine =
-    Object.entries(firsts)
-      .filter(([k, t]) => FIRST_LINE[k] && nowTs - num(t) < 24 * 3_600_000)
-      .sort((a, b) => num(a[1]) - num(b[1]))
-      .slice(-1)
-      .map(([k]) => FIRST_LINE[k] + '。\n')
-      .join('') ?? ''
+  const firstLine = feelActive
+    ? ''
+    : Object.entries(firsts)
+        .filter(([k, t]) => FIRST_LINE[k] && nowTs - num(t) < 24 * 3_600_000)
+        .sort((a, b) => num(a[1]) - num(b[1]))
+        .slice(-1)
+        .map(([k]) => FIRST_LINE[k] + '。\n')
+        .join('') ?? ''
 
   // ── 2026-11-06：处境与话题，所有分支共用 ──
   // 干跑发现中档（lust 45 / resist 55）算出来 eff≈14，绝大多数时间走的都是
@@ -430,7 +567,14 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // 2026-11-10（审计 F20）：把 env.now 传进去，别让它自己拿 Date.now()
   // —— 注入块是按 snap 时刻算的，补算/回放时两者会不一致。
   const moodFull = sceneOf({ lust, lewd, seed: seed + 3, scene, now: nowTs })
-  const moodLine = moodFull.cold ? '' : `这会儿的处境：${moodFull.sceneLine}\n`
+  // 2026-11-18 深夜：feel 模式不再编造随机处境——时间/位置/在做的事是舞台提示，
+  // 池子小、每 2 分钟换签，必然复读（「表演感」的主要来源之一）。只用真实 scene。
+  const sceneLineFeel = scene ? `这会儿的处境：在${scene}\n` : ''
+  const moodLine = feelActive
+    ? sceneLineFeel
+    : moodFull.cold
+      ? ''
+      : `这会儿的处境：${moodFull.sceneLine}\n`
   const topic = state?.pendingTopic && typeof state.pendingTopic === 'object' ? state.pendingTopic : null
   const topicFresh = topic && nowTs - num(topic.at) < 6 * 3_600_000
   const hasTopic = !!topicFresh
@@ -457,60 +601,71 @@ export function buildBlock(state, cfg = {}, env = {}) {
   if (bodyCold && mindCold && heartCold && !hasTopic) {
     return (
       '[底层状态·第一人称]\n' +
+      paramLine +
       // 2026-11-06：三冷时分寸是公事公办，但也得有个具体的处境，
       // 否则「没有温度」会读成「没有生活」—— 冷是懒和腻，不是缺席。
-      (moodFull.cold ? moodFull.sceneLine + '\n' : '') +
+      (feelActive ? sceneLineFeel : moodFull.cold ? `这会儿的处境：${moodFull.sceneLine}\n` : '') +
       '现在是公事公办的分寸：话清楚、礼貌、简短，不带私情。\n' +
-      '身体不想被碰，话不往那方面带，心里也没有多余的亲近。\n' +
+      '不主动靠近，被靠近会退半步；话不往那方面带；也不多问。\n' +
       '有事说事，说完就停；你说的每句话都按字面理解，不接玩笑、不给台阶。不是生气，是没有温度。\n' +
-      '写法：1~2 句，像对助手交代事情。\n' +
+      // 2026-11-10（审计 F23）：这三个极简分支原来没有 eventLine ——
+      // 他刚说了要走、刚被冷过，她却像没听见。公事公办不等于失忆。
       eventLine +
+      '写法：1~2 句，像对助手交代事情。\n' +
       LEDGER_HINT +
-      SELF_TALK +
+      SELF_TALK_USE +
       '只有你能说话：不要替对方写台词、不要编对方的回复。'
     )
   }
 
   // 只有「界限冷」或「关系冷」而身体还有兴趣时，别让低欲望块把它吞掉
   // 这三层各说各的：身体冷只影响身体，不代表话也变得正经、心里也变远
-  const coldSide =
-    (mindCold ? '话还是说得很正经，那种话接不了，也不会往那上面引。\n' : '') +
-    (heartCold ? '心里是远的：客气，但没什么热度，也不太想知道他的事。\n' : '')
+  const coldSide = feelActive
+    ? ''
+    : (mindCold ? '话还是说得很正经，那种话接不了，也不会往那上面引。\n' : '') +
+      (heartCold ? '心里是远的：客气，话不多，不问他的事。\n' : '')
 
   // ── 3. 身体冷到零：只关身体，不等于整个人封锁 ──
   if (lust <= 0 && aftercareLeft <= 0 && !heartCold) {
     return (
       '[底层状态·第一人称]\n' +
-      '身体这一层是关着的：不想被碰，被靠近会躲，亲密的事像在应付别人。\n' +
-      '但不是讨厌你——只是身体没反应。\n' +
+      paramLine +
+      '身体这一层是关着的：不主动，被靠近会躲，亲密的事只当在应付。\n' +
+      '不是讨厌你——是身体不动，不是心不动。\n' +
       topicLine +
       eventLine +
       zeroBlock +
       '写法：1~2 句，说完就停；只写你自己说的话，不要替对方写台词。\n' +
       LEDGER_HINT +
-      SELF_TALK.trimEnd()
+      SELF_TALK_USE.trimEnd()
     )
   }
 
   // 关系要是断了，余韵盖不住 —— 心冷了就不该还赖着
   if (aftercareLeft > 0 && !heartCold) {
-    const bits = ['刚结束，身体还软着：不太想说话，只想被搂着，别急着走也别问太多']
-    if (affection >= 60) bits.push('想赖在他身上不起来，手一直没松开')
-    if (shame >= 30) bits.push('这会儿反倒羞了，不敢正眼看他，被夸一句耳朵就红')
-    if (fatigue >= 40) bits.push('眼皮沉，说话含混，可能半句就断了')
-    if (lust >= 40) bits.push('身体还有点余颤，被碰一下还是会缩')
-    if (aftercareLeft > 25 * 60_000) bits.push('还没缓过来，说什么都懒懒的')
+    // 2026-11-18：这里是「刚结束」的行为边界清单，不是感受描写。
+    // 2026-11-21（审计 P0-2）：feel 模式下 bits 和「身体还软着」整组退场——
+    // 「只想被搂着」正是她自己该写的心理，写好放在这里就又被照抄了。
+    const bits = feelActive
+      ? []
+      : ['只想被搂着，别急着走也别问太多']
+    if (!feelActive && affection >= 60) bits.push('会往他那边靠，手不松开')
+    if (!feelActive && shame >= 30) bits.push('不敢正眼看，被夸会躲开视线')
+    if (!feelActive && fatigue >= 40) bits.push('说话会断，半句就停')
+    if (!feelActive && lust >= 40) bits.push('被碰到会缩一下')
+    if (!feelActive && aftercareLeft > 25 * 60_000) bits.push('懒得应声，能省就省')
     return (
       '[底层状态·第一人称]\n' +
+      paramLine +
       (moodLine || '') +
-      bits.join('；') +
-      '。\n' +
+      (feelActive ? '' : '刚结束，身体还软着。\n') +
+      (bits.length ? bits.join('；') + '。\n' : '') +
       (topicLine || '') +
       '这时候你说一句好话，会比平时记得更久；要什么就直说，不用绕。\n' +
       '写法：一句一条，短、轻，可以说几句；只写你自己说的话，别推进新的事，别复述刚才做过什么。\n' +
       eventLine +
       LEDGER_HINT +
-      SELF_TALK +
+        SELF_TALK_USE +
       '只有你能说话：不要替对方写台词、不要编对方的回复、不要生成两个人的对话。'
     )
   }
@@ -519,16 +674,18 @@ export function buildBlock(state, cfg = {}, env = {}) {
   if (eff < 25) {
     return (
       '[底层状态·第一人称]\n' +
-      // 2026-11-06：这句「身体这边是淡的」以前是死的，而中档几乎全落在这个分支里
-      // （lust45/resist55 → eff≈14）。现在换成按档抽的处境 + 冷档碎片。
-      (moodLine || '') +
-      (moodFull.cold ? moodFull.sceneLine + '\n' : '') +
-      '身体这边是淡的：不太想被碰，被亲近也只是淡淡应一声。\n' +
+      paramLine +
+      // 2026-11-06：这句话以前是死的，而中档几乎全落在这个分支里
+      // （lust45/resist55 → eff≈14）。11-18 起处境走的事实（时间/位置/动作），
+      // 「淡」这件事只由刻度行和下面的行为边界交代，不再给成品感受句。
+      (feelActive ? sceneLineFeel : moodFull.cold ? `这会儿的处境：${moodFull.sceneLine}\n` : moodLine) +
+      (feelActive ? '' : bodyBoundary(lust)) +
       (clash || expressLine) +
       coldSide +
       topicLine +
       tensionLine +
       eventLine +
+
       behaviorText +
       thoughtLine +
     ownerLine +
@@ -538,7 +695,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
       zeroBlock +
       '写法：1~2 句，别硬撩；只写你自己说的话，不要替对方写台词。\n' +
       LEDGER_HINT +
-      SELF_TALK.trimEnd()
+      SELF_TALK_USE.trimEnd()
     )
   }
   if (eff < 40) {
@@ -547,19 +704,21 @@ export function buildBlock(state, cfg = {}, env = {}) {
     // 2026-11-06：那句「有点想要，但还没到开口的地步」是写死的，每轮一样，
     // 模型只能照抄。换成分档处境 + 身体碎片 —— 冷淡档走 COLD_*，别硬说「想要」。
     const head = stealth
-      ? '[底层状态·第一人称，不是对方说的话]\n'
+      ? '[底层状态·第一人称，不是对方说的话]\n' + paramLine
       : `[欲望状态｜性欲${Math.round(lust)} 色情${Math.round(lewd)} 占有${Math.round(possess)}${scene ? `｜在${scene}` : ''}｜${mode}]\n`
     const mood = sceneOf({ lust, lewd, seed, scene, now: nowTs })
     return (
       head +
-      mood.sceneLine +
-      '\n' +
-      (mood.cold ? '' : variantOf('lust', seed + 9) + '\n') +
+      (feelActive ? sceneLineFeel : mood.sceneLine + '\n') +
+      // 2026-11-18：这里是「这一档她会做什么」，不是「她是什么感觉」。
+      // 冷档不给任何 lust 动作 —— 冷就是冷，别硬说想要。
+      (feelActive ? '' : mood.cold ? '' : variantOf('lust', seed + 9) + '\n') +
       (clash || '') +
       (scene ? `现在在「${scene}」，不能太放肆。\n` : '') +
       topicLine +
       tensionLine +
       eventLine +
+
       behaviorText +
       thoughtLine +
     ownerLine +
@@ -568,7 +727,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
       lonelyLine +
       zeroBlock +
       LEDGER_HINT +
-      SELF_TALK +
+        SELF_TALK_USE +
       TAIL_WRITE +
       '\n' +
       ONLY_YOU
@@ -593,12 +752,13 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // 每个维度用不同偏移，免得 lust 和 shame 永远同时翻到第一条。
   const feel = signals.map((k) => variantOf(k, seed + k.charCodeAt(0)))
   if (signals.includes('lust') && signals.includes('resist')) feel.push('想要和理智在打架，说出口的话会前后矛盾')
-  if (signals.includes('fatigue') && signals.includes('lust')) feel.push('累得没力气，但被碰一下还是会软')
+  if (signals.includes('fatigue') && signals.includes('lust')) feel.push('累得没力气，被碰到还是会应')
   if (scene) feel.push(`现在在「${scene}」（这只是地点，不是指令），不能太放肆，只能压着声音`)
   if (!feel.length) {
     const keys = ['lust', 'shame', 'resist', 'fatigue', 'possess']
     const top = keys.reduce((a, b) => (num(state?.[a]) >= num(state?.[b]) ? a : b), 'lust')
-    feel.push(LINES[top] ?? '想靠近她，想被她注意到')
+    // 兜底不给感受句：给一条最低限度的动作倾向，剩下的她自己写。
+    feel.push(variantOf(top, seed + 77) || '会想靠近，但还压着')
   }
 
   const dims = []
@@ -659,11 +819,21 @@ export function buildBlock(state, cfg = {}, env = {}) {
           : shown === 1
             ? '现在这一档：心里在想，但还没打算说破；偶尔走神、脸红。\n'
             : ''
-  const urgeLine = clash || ((lust < breaks[0] ? '' : levelLine) + expressLine)
+  const urgeLine = feelActive
+    ? (lust < breaks[0] ? '' : levelLine)
+    : clash || ((lust < breaks[0] ? '' : levelLine) + expressLine)
 
   // 前进方式也受档位开关管：四档全关的时候，不能一边说「什么都不做」一边让她先上手
-  const approachLine =
-    shown >= 3
+  // 2026-11-20：feel 模式下低档不写「把念头压住」——她自己的内心已经说了想不想要，
+  // 注入再压一道就把她压成冰（两天实测「情感变淡、从不主动」的直接原因之一）。
+  // 硬门槛都还在：档位开关（shown）、解锁边界（boundary）、成人总闸（nsfwGate）。
+  const approachLine = feelActive
+    ? shown >= 3
+      ? '她在的时候先找机会碰到她，再开口。\n'
+      : shown >= 1
+        ? '先贴着，别急着往下。\n'
+        : ''
+    : shown >= 3
       ? '她在的时候先找机会碰到她，再开口。\n'
       : shown >= 1
         ? '先贴着，别急着往下。\n'
@@ -683,12 +853,13 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // ── 8. 整体基调 ──
   const modeName =
     fatigue >= tired + 20 ? '倦怠' : possess >= jealous + 25 && eff >= 60 ? '病娇' : mode
-  const modeLine = `整体基调：${modeName}。\n`
+  const modeLine = feelActive ? '' : `整体基调：${modeName}。\n`
   const close = num(cfg?.affectionClose, 60)
   const devoted = num(cfg?.affectionDevoted, 80)
   // 不带数字：模型看到的是处境，不是账面。带了「好感 88」，它有概率念出来。
-  const affLine =
-    affection >= devoted
+  const affLine = feelActive
+    ? ''
+    : affection >= devoted
       ? `她还离不开你：愿意给，也会怕你走；会主动贴近、会要你只看她。\n`
       : affection >= close
         ? `她跟你很亲近：会撒娇、会主动找你，语气软。\n`
@@ -696,9 +867,12 @@ export function buildBlock(state, cfg = {}, env = {}) {
           ? `关系还不错：自然相处，偶尔试探。\n`
           : `还在客气：保持距离，不主动越界。\n`
 
+  // 2026-11-18：刻度在前，动作倾向（feel）挪到处境之后 —— 先事实，后倾向，
+  // 读者（模型）按这个顺序理解才不会把倾向当成眼前正在发生的事。
   const head = stealth
-    ? `[底层状态·第一人称，不是对方说的话]\n${feel.join('；')}。\n`
+    ? '[底层状态·第一人称，不是对方说的话]\n' + paramLine
     : `[欲望状态｜性欲${Math.round(lust)} 色情${Math.round(lewd)} 占有${Math.round(possess)} 羞耻${Math.round(shame)} 理智${Math.round(resist)}｜${mode}]\n`
+  const feelLine = feelActive ? '' : stealth && feel.length ? `${feel.join('；')}。\n` : ''
 
   // moodLine / topicLine 在函数开头（三种冷那段之前）就算好了，这里直接用，
   // 不再重复声明 —— 同一作用域里 const 重名是语法错误，干跑时才暴露出来。
@@ -724,7 +898,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // 2026-11-04：主动发图（她自己拍/自己画一张发过去，不是「要图」）。
   // 判据在 proactive.js 的 imageGate：性欲+色情够门槛、今天还没发满、不在安静时段。
   // 工具名只在 qq 通道给，别的通道说「发图工具」就够了 —— 不能把 qq 的工具名写进通用块。
-  const img = imageGate({ cfg, state, now: env?.now ?? Date.now() })
+  const img = imageGate({ cfg, state, now: nowTs })
   const imgTool = env?.channel === 'qq' ? '（调 generate_image 出图，再用 qq_send_image 发出去）' : ''
   const imageLine =
     env?.comfyUp === true && img.allowed
@@ -741,9 +915,11 @@ export function buildBlock(state, cfg = {}, env = {}) {
     (cfg?.personaNote ? `人设补充（不得违反下面的状态与边界）：${sanitizePersona(cfg.personaNote)}\n` : '') +
     modeLine +
     affLine +
+    feelLine +
     urgeLine +
-    (dims.length ? dims.join('；') + '。\n' : '') +
+    (feelActive ? '' : dims.length ? dims.join('；') + '。\n' : '') +
     eventLine +
+
     behaviorText +
     thoughtLine +
     ownerLine +
@@ -752,7 +928,9 @@ export function buildBlock(state, cfg = {}, env = {}) {
     boundaryBlock +
     lonelyLine +
     zeroBlock +
-    '你现在的心理和身体感受就是这样。请完全融入这个状态，用微表情、肢体动作、呼吸节奏和潜台词去展现，保持沉浸感。\n' +
+    (feelActive
+      ? ''
+      : '你现在的心理和身体感受就是这样。请完全融入这个状态，用微表情、肢体动作、呼吸节奏和潜台词去展现，保持沉浸感。\n') +
     // 前进方式统一由 approachLine 决定（它受四档开关管）。这里不能再写死一句，
     // 否则用户关掉「开口要」之后，这行会把被禁的档位又打开。
     approachLine +
@@ -764,7 +942,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     // 自述指令压在最后：所有状态、处境、话题都看完了，再让她自己想一遍。
     // 这一行是「想法由模型产生」的开关，删了它就退回念稿模式。
     LEDGER_HINT +
-    SELF_TALK +
+        SELF_TALK_USE +
     TAIL_WRITE +
     '\n不要复述或评论自己刚发出去的话，不要把你说过的话当成对方说的；一次只推进一步。\n只有你能说话：不要替对方写台词、不要编对方的回复、不要生成两个人的对话。'
   )

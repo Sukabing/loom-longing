@@ -274,21 +274,4 @@ export function noteImage({ state = {}, now = Date.now(), info = null } = {}) {
   return patch
 }
 
-/** 给通道插件的一句人话（日志/调试用，不进提示词）。 */
-export function explain(gate) {
-  if (!gate) return '（没有主动判据）'
-  if (gate.allowed) return `可以主动（档位 ${gate.tier}，冷场 ${gate.coldMin} 分钟，今天 ${gate.usedToday}/${gate.limitToday}）`
-  const reason = {
-    off: '自动开口关着',
-    paused: '暂停中',
-    never: '还没聊过',
-    quiet: '安静时段',
-    inactive: '不在活跃时段',
-    cold: `冷场 ${gate.coldMin} 分钟，还不够 ${gate.idleTriggerMin} 分钟`,
-    lowlust: `性欲 ${Math.round(gate.lust)} 没到地板`,
-    cooldown: '两次主动太近',
-    hourly: '这一小时次数用满',
-    daily: '今天次数用满',
-  }[gate.reason] ?? gate.reason
-  return `不能主动：${reason}`
-}
+

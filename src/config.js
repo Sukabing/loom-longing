@@ -206,7 +206,6 @@ export const ConfigSchema = Schema.object({
   // 为什么要单独一个总闸：以前 nsfwImages 只关「成人图片」，但露骨的话、娇喘、亲密事件
   // 全都不归它管 —— 用户以为关掉了「成人向」，结果她照样说骚话、照样发娇喘。
   // 现在 nsfwEnabled 是唯一的成人内容开关：关掉之后不谈、不说、不画、不发。
-  // ── 私有定制：从本机聊天记录抽事实（2026-11-09）──
   nsfwEnabled: Schema.boolean()
     .default(false)
     .description('全局成人内容总开关：关掉后不说露骨的话、不发诱惑图、不发娇喘、不记亲密事件'),
@@ -223,13 +222,13 @@ export const ConfigSchema = Schema.object({
   // ── 质感 ──
   jealousy: Schema.number().min(0).max(100).default(50).description('吃醋敏感度'),
   rejectionPenalty: Schema.number().min(0).max(50).default(15).description('被拒惩罚'),
-  rememberAfterward: Schema.boolean().default(true).description('已弃用：功能和 memoryEnabled 完全重复，留着只为兼容旧配置'),
 
   // ── 安全 ──
   ownerOnly: Schema.boolean().default(true).description('只对主人生效（强烈建议保持开启）'),
-  // 默认值必须和 auto-event.js 的 DEFAULT_PAUSE_WORD、README §7.3 一致（复审计 N1：
-  // 这里曾经被改成「可克课科」，而函数默认参数和文档还是「停」—— 说安全词没反应）。
-  pauseWord: Schema.string().default('停').description('安全词：说出后立刻降回平静'),
+  // 默认值必须和 auto-event.js 的 DEFAULT_PAUSE_WORD、README 三处一致（复审计 N1 的教训）。
+  // 2026-11-21 三处统一改成「星期八」：「停」在整句匹配下太容易误杀；面板那一栏随时可改，
+  // 配置了词之后通道就只认它。
+  pauseWord: Schema.string().default('星期八').description('安全词：说出后立刻降回平静（默认「星期八」，面板可改；配了词之后通道只认它）'),
 
     // ── 2026-11-10（审计 A06）：v1.15.0 三个新模块的开关 ──
     autoEventEnabled: Schema.boolean().default(true)
@@ -242,6 +241,20 @@ export const ConfigSchema = Schema.object({
       .description('低于这个强度的事件不留锚点。gift 是 0.55，默认值会把它挡掉'),
     anchorMaxTotal: Schema.number().min(1).max(40).default(12)
       .description('锚点总上限。同名事件只刷新不叠加，所以 12 条大约记 12 件不同的事'),
+
+  // ── 内心自述（v1.16.0）：感受由她自己命名、写回、下一轮读回 ──
+  // 写入通道在通道插件：她写一行（心：…），出站前被摘走交给 feel.js 存档。
+  // 没有摘行通道时不要开 —— 那行会原样出现在对话里。默认关，通道侧参考实现见 docs/FEEL-CHANNEL.md。
+  feelEnabled: Schema.boolean().default(false)
+    .description('让她写内心自述（（心：…）行），下一轮读回给她，心理有连续性。需要通道插件配合摘行（docs/FEEL-CHANNEL.md 有参考实现）；没有就保持默认关，否则这行会原样发给对方'),
+  feelMaxChars: Schema.number().min(10).max(200).default(60)
+    .description('单条内心最多多少字，超了截断不报错'),
+  feelInjectCount: Schema.number().min(1).max(5).default(2)
+    .description('注入里带最近几条内心自述'),
+  feelStaleHours: Schema.number().min(1).max(72).default(6)
+    .description('超过几小时的自述不再注入（陈旧心理不冒充当下）'),
+  feelDriftMin: Schema.number().min(1).max(50).default(8)
+    .description('任一维和上次自述时比变化超过这个值，才提示「和刚才不一样了」'),
   // pausedUntil 曾是这里的配置项，但运行时只认状态文件里的那一个（面板改它走 /api/pause），
   // 面板提交也会被 ALLOWED_KEYS 挡掉 —— 是个「看起来能配、坏了会误导人」的死键，删掉。
 

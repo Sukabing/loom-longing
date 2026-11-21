@@ -22,20 +22,29 @@ const schemaSrc = readFileSync(new URL('../src/config.js', import.meta.url), 'ut
 const schemaPauseWord = schemaSrc.match(/pauseWord: Schema\.string\(\)\.default\('([^']*)'\)/)?.[1]
 
 // ── N1：「说停没反应」那个洞 ──
+// 2026-11-21：默认词「停」→「星期八」（「停」整句太容易误杀）——三处口径一次全改，
+// 并新增「停不再触发」的防误杀回归。
 
-test('N1：schema 的默认安全词是「停」，且真的能触发 stop', () => {
-  assert.equal(schemaPauseWord, '停', 'config.js 里的 pauseWord default 必须是「停」')
-  assert.equal(DEFAULT_PAUSE_WORD, '停', 'auto-event.js 的常量必须是同一个词')
-  assert.equal(detectEvent('停', schemaPauseWord), 'stop', '拿 schema 默认值直接喂，必须认成安全词')
-  assert.equal(detectAndRefine('停', schemaPauseWord), 'stop')
-  assert.equal(detectEvent('停'), 'stop', '函数默认参数不传时也必须是同一个词')
+test('N1：schema 的默认安全词是「星期八」，且真的能触发 stop', () => {
+  assert.equal(schemaPauseWord, '星期八', 'config.js 里的 pauseWord default 必须是「星期八」')
+  assert.equal(DEFAULT_PAUSE_WORD, '星期八', 'auto-event.js 的常量必须是同一个词')
+  assert.equal(detectEvent('星期八', schemaPauseWord), 'stop', '拿 schema 默认值直接喂，必须认成安全词')
+  assert.equal(detectAndRefine('星期八', schemaPauseWord), 'stop')
+  assert.equal(detectEvent('星期八'), 'stop', '函数默认参数不传时也必须是同一个词')
 })
 
-test('N1：安全词被清空时回退到「停」，不是静默失效', () => {
-  assert.equal(isSafetyWord('停', ''), true)
-  assert.equal(isSafetyWord('停', '   '), true)
-  assert.equal(detectEvent('停', ''), 'stop')
-  assert.equal(detectEvent('停', undefined), 'stop')
+test('N1：安全词被清空时回退到默认词，不是静默失效', () => {
+  assert.equal(isSafetyWord('星期八', ''), true)
+  assert.equal(isSafetyWord('星期八', '   '), true)
+  assert.equal(detectEvent('星期八', ''), 'stop')
+})
+
+test('N1：旧默认词「停」不再触发（防误杀回归）', () => {
+  assert.notEqual(detectEvent('停', schemaPauseWord), 'stop', '「停」不该再被当成安全词')
+  // isSafetyWord 未命中返回 null/false 都算「不触发」——这里只断言 falsy
+  assert.ok(!isSafetyWord('停', schemaPauseWord), '「停」不该再被当成安全词')
+  assert.ok(!isSafetyWord('停', ''), '空配置回退到默认词后，「停」也不该触发')
+  assert.notEqual(detectEvent('停', undefined), 'stop', '默认参数路径下「停」也不该触发')
 })
 
 test('A04：安全词只认「词 + 语气词/一下」，不带正文', () => {

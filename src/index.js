@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -12,20 +12,22 @@ import { REFLECT_DEFAULTS, buildReflectPrompt, extractThoughts, recentThoughtTex
 import { EVENTS, applyEvent, recentEvents } from './events.js'
 // 2026-11-10：从原文里认事件 —— 这套规则以前在通道插件里（dsh-qq 的 desire-events.js），
 // 换任何通道就失效。现在搬进插件本体，通道只要把原话传给 __dshLongingNote 就能用。
-import { DEFAULT_PAUSE_WORD, detectAndRefine } from './auto-event.js'
+import { detectAndRefine } from './auto-event.js'
 // 事件锚点：5 天半衰期的记忆，recall 用来标「还压在心上」
-import { addAnchor, anchorStrength, decayedStrength } from './anchor.js'
+import { addAnchor, anchorStrength } from './anchor.js'
 // 行为参数：状态不只改「说什么」，还改「怎么说」
 import { behaviorOf, isFlatReply } from './behavior.js'
 // 回想：纯函数，输入日记数据、输出文本
 import { recall } from './recall.js'
-// 2026-11-09：日记的「事实」只来自事件记录（含 detail 原话），不读聊天记录原文。
 import { buildBlock, modeOf } from './prompt.js'
 import { imageGate, noteImage, noteInitiate, proactiveGate } from './proactive.js'
+// 2026-11-18：内心自述的写入通道 —— 通道插件把（心：…）行交给 noteFeel 存档，
+// 下一轮 prompt.js 读回给她。存取全在 feel.js（纯函数），这里只挂全局钩子。
+import { noteFeel } from './feel.js'
 // 2026-11-06：好奇心 + 自主搜索。心跳只调 tickCurio/shouldSearch（纯算术），
 // 真正发请求的只有 searchTopic 一处在 tick 里被 await 一次。
 import { CURIO_DEFAULTS, buildQuery, searchTopic, shouldSearch, tickCurio, toTopic } from './curio.js'
-import { boundaryLine, deepestUnlocked, nextLocked, unlockedOf } from './unlock.js'
+import { deepestUnlocked, nextLocked, unlockedOf } from './unlock.js'
 import {
   DIMS,
   STATE_KEYS as CURVE_STATE_KEYS,
@@ -37,7 +39,6 @@ import {
   nextState,
   num,
   pressureOf,
-  todayKey,
   round2,
 } from './curve.js'
 
@@ -71,21 +72,21 @@ const NUM_KEYS = new Set([
   // 2026-11-07：这两个键当初写了注释却漏进清单 —— 面板保存回 200、值原地不动。
   // 教训不是「记得加键」，而是「测试只验 GET 里有这个键，没验 POST 能改这个键」。
   'proactivePerHour', 'proactiveCooldownMin',
-  // 2026-11-10（复审计 N4）：A06 加的 5 个键忘了进清单 —— 面板改回 200 但值原地不动。
-  // 这是第三次了（1.11.0 的 proactivePerHour / proactiveCooldownMin 是前两次），
-  // 所以 test/config-keys.test.mjs 里补了一条断言：schema 里每个 number/boolean 键
-  // 都必须在 ALLOWED_KEYS 里。
-  'anchorHalfLifeDays', 'anchorMinStrength', 'anchorMaxTotal',
   // 2026-11-09：日记只读今天的事件，不碰聊天记录
+  // 2026-11-18：内心自述的旋钮。同样必须进清单 —— 不进来就是「面板能填、值原地不动」。
+  'feelMaxChars', 'feelInjectCount', 'feelStaleHours', 'feelDriftMin',
+  // 2026-11-21：A06 的三个锚点参数 —— 复审计 N4 白名单测试抓出的漏网
+  'anchorHalfLifeDays', 'anchorMinStrength', 'anchorMaxTotal',
 ])
 const BOOL_KEYS = new Set([
   'enabled', 'stealthInjection', 'autoInitiate', 'nsfwEnabled', 'nsfwImages', 'curveEnabled', 'presetsEnabled', 'voiceEnabled',
-  'memoryEnabled', 'scheduleEnabled', 'pauseEnabled', 'rememberAfterward', 'ownerOnly', 'comfyEnabled', 'comfyAutoLaunch',
+  'memoryEnabled', 'scheduleEnabled', 'pauseEnabled', 'ownerOnly', 'comfyEnabled', 'comfyAutoLaunch',
   'couplingEnabled', 'debugMode', 'feedbackThink', 'feedbackHint', 'feedbackSpeak', 'feedbackAct', 'unlocksEnabled',
   'curioEnabled',
   'diaryAutoWrite',
-  // 2026-11-10（复审计 N4）：上一版只把三个数字键补进 NUM_KEYS，漏了这两个布尔开关 ——
-  // 结果 autoEventEnabled / anchorEnabled 在面板上改回 200、值原地不动。同一个病第三次。
+  // 2026-11-18：内心自述总开关
+  'feelEnabled',
+  // 2026-11-21：A06 的两个开关（同上）
   'autoEventEnabled', 'anchorEnabled',
 ])
 const STR_KEYS = new Set([
@@ -236,7 +237,7 @@ export function apply(ctx, configIn) {
   const logger = ctx?.logger ?? console
   // DSH 正常会先把 schema 默认值填好再交给 apply()；但别的插件、脚本、测试直接调 apply()
   // 时只会拿到调用方写的那几个键 —— 这时面板会变成「只有一项配置」，看起来像插件坏了。
-  // 自己补一次全量默认值，任何入口进来都得到同一份 84 项。
+  // 自己补一次全量默认值，任何入口进来都得到同一份全量默认值。
   const config = (() => {
     try {
       return ConfigSchema({ ...(configIn ?? {}) })
@@ -417,6 +418,23 @@ export function apply(ctx, configIn) {
           }))
           .slice(-24)
       : []
+    // ── 内心自述（2026-11-18）：她自己的第一人称记录，环形 24 条（feel.js）──
+    // 不在这里登记形状的话，坏数据会一路活到注入（proactiveLog 漏登记的教训）。
+    out.feelings = Array.isArray(out.feelings)
+      ? out.feelings
+          .filter((f) => f && typeof f?.text === 'string' && Number.isFinite(Number(f?.t)) && f.dims && typeof f.dims === 'object')
+          .map((f) => ({
+            t: Number(f.t),
+            text: String(f.text).slice(0, 200),
+            // dims 白名单收敛：只认七维，防手工编辑塞进来的杂物跟着 JSON 落盘
+            dims: f.dims && typeof f.dims === 'object'
+              ? Object.fromEntries(DIMS.map((k) => [k, Number(f.dims[k]) || 0]))
+              : {},
+            scene: String(f.scene ?? '').slice(0, 40),
+            kind: f.kind === 'tool' ? 'tool' : 'inline',
+          }))
+          .slice(-24)
+      : []
     // ── 好奇心（2026-11-06）──
     // curio 是独立的驱动力，不进 curve.js 的七维耦合：那套算的是身体，
     // 好奇心算的是「多久没换过新东西」，混在一起会互相污染。
@@ -443,6 +461,17 @@ export function apply(ctx, configIn) {
   }
 
   let state = readJson(stateFile, null)
+  if (!state && existsSync(stateFile)) {
+    // 2026-11-21（审计 P1）：解析失败 = 半截写入/外部误存。不静默清零——
+    // 留档 + 高声报，再从初始值起步。好感/feelings/事件静默归零是最难排查的一种坏。
+    const bad = `${stateFile}.bad-${Date.now()}`
+    try {
+      renameSync(stateFile, bad)
+      logger.error?.(`[dsh-longing] 状态文件解析失败，已留档 ${bad}，从初始值起步`)
+    } catch (e) {
+      logger.error?.(`[dsh-longing] 状态文件解析失败且留档失败：${e?.message ?? e}`)
+    }
+  }
   // state 优先于 base：重启不能把运行时数值换回初始值
   state = normalizeState(
     state && typeof state === 'object'
@@ -649,6 +678,7 @@ export function apply(ctx, configIn) {
 
 
   } catch {}
+
 
   // ── 生图后端：探测 + 可选自动拉起（失败只降级，不影响聊天）──
   // known=false 表示「没探测过」：这时注入里不许出现任何生图判断句，
@@ -892,10 +922,10 @@ export function apply(ctx, configIn) {
     // 对她完全一样。锚点补的就是这一段，带 5 天半衰期。
     // tone 必须是 good/bad：stop 的 tone 是空串（它只让插件暂停），不该进锚点。
     {
-      const tone = EVENTS[key]?.tone
       // 2026-11-10（审计 A06）：锚点开关 + 三个参数从 settings 读。
       // 关掉只影响「回想」，记账（日记）照常 —— 两件事本来就该分开。
       const anchorCfg = settings() ?? {}
+      const tone = EVENTS[key]?.tone
       const strength = anchorStrength(EVENTS[key]?.dims)
       if (anchorCfg?.anchorEnabled !== false && tone && strength > 0) {
         state.anchors = addAnchor(state.anchors, key, tone, strength, Date.now(), detail, {
@@ -905,6 +935,7 @@ export function apply(ctx, configIn) {
         })
       }
     }
+    // 顺手记进当天的日记：好的进「让我高兴的」，坏的进「让我难受的」
     diary = recordEvent(diary, { name: key, note: r.note, tone: r.tone, detail, src, now: Date.now() })
     saveDiary()
     writeJson(stateFile, snapState(), logger)
@@ -917,6 +948,33 @@ export function apply(ctx, configIn) {
     }
   }
   globalThis.__dshLongingEvent = fireEvent
+
+  // 2026-11-18：内心自述写入口（onebot 出站摘到（心：…）行时调）。
+  // 有就记，不是每轮必写；复读/空文本静默拒收 —— 那是常态，不是错误，不刷日志。
+  // 返回 true = 真的记了一条（通道侧可拿来做日志）。任何异常都不外抛：绝不挡发送。
+  globalThis.__dshLongingNoteFeel = ({ text } = {}) => {
+    try {
+      if (disposed) return false
+      if (!isEnabled() || isPaused()) return false
+      const effNow = settings()
+      if (effNow?.feelEnabled !== true) return false
+      const line = noteFeel(state, {
+        text,
+        scene: String(state?.scene ?? ''),
+        now: Date.now(),
+        // feelMaxChars 必须真传下去：不传的话它就是个「面板能填、值原地不动」的死旋钮
+        max: Number(effNow?.feelMaxChars) || 60,
+      })
+      if (!line) return false
+      state.updatedAt = Date.now()
+      writeJson(stateFile, snapState(), logger)
+      refreshBlock()
+      logger.info?.(`[dsh-longing] 内心自述：${line.text}`)
+      return true
+    } catch {
+      return false
+    }
+  }
 
   // 通道插件收到主人消息时调一下：涨性欲、涨好感（热重载不重复注册）
   // kind 默认 'owner'：别的通道插件通常不会传参数，没传就当主人说话 ——
@@ -972,7 +1030,7 @@ export function apply(ctx, configIn) {
     // 认不出的不硬凑（宁可漏判），交给模型自己调 action=event。
     // fireEvent 自带 30 秒同类去重，通道那边也调一次的话不会记两遍。
     if (text) {
-      // 2026-11-10（审计 A06）：开关 + 安全词都从当前设置读，不用缓存。
+      // 2026-11-10（审计 A06）：开关 + 安全词都从当前设置读
       const settingNow = settings() ?? {}
       // 2026-11-10（审计 F27）：「嗯 / 哦 / 啊」这种整句语气词不记事件，
       // 但要留个痕迹 —— behavior.js 的 flatFactor 按它把精力压一档。
@@ -981,11 +1039,10 @@ export function apply(ctx, configIn) {
         if (isFlatReply(text)) state.flatAt = Date.now()
       } catch { /* 判不出来不算错 */ }
       try {
-        // 2026-11-10（审计 A06）：开关。关掉之后只有模型自己调 action=event 才记账 ——
-        // 路人装上去不想让每句话都改数值时用这个，而不是把自己整个插件关掉。
+        // 2026-11-10（审计 A06）：开关。关掉之后只有模型自己调 action=event 才记账。
         const ev = settingNow?.autoEventEnabled === false
           ? null
-          : detectAndRefine(text, String(settingNow?.pauseWord ?? DEFAULT_PAUSE_WORD).trim())
+          : detectAndRefine(text, String(settingNow?.pauseWord ?? '星期八').trim())
         if (ev) fireEvent(ev, { detail: String(text).slice(0, 80), src: 'channel' })
       } catch {
         // 认事件失败不影响聊天
@@ -996,9 +1053,17 @@ export function apply(ctx, configIn) {
   probeComfy()
     .catch(() => {})
     .finally(() => refreshBlock()) // 探测结果出来了再刷一次，别让首帧的「未知」留到下一分钟
+  // 2026-11-21（审计 P1）：probe 结果没变化就不重建注入——原来这里每轮无条件 refreshBlock，
+  // 和 tick 的每分钟刷新叠加 = 注入每分钟重建 2 次、写 4 个文件；
+  // ComfyUI 没跑时还要每轮白等一次 ≤1.5s 的探测超时。
+  let lastComfySig = ''
   const comfyTimer = setInterval(async () => {
     await probeComfy().catch(() => {})
-    refreshBlock()
+    const sig = `${comfy.known}:${comfy.up}`
+    if (sig !== lastComfySig) {
+      lastComfySig = sig
+      refreshBlock()
+    }
   }, Math.max(15, num(settings()?.comfyProbeSec, 60)) * 1000)
   comfyTimer?.unref?.()
   ctx?.on?.('dispose', () => {
@@ -1009,7 +1074,7 @@ export function apply(ctx, configIn) {
     if (webTimer) clearTimeout(webTimer)
     if (toolTimer) clearTimeout(toolTimer)
     // 全局入口也要摘掉：不然热重载后通道插件还调着旧闭包，用过期 state 覆盖注入文件
-    for (const k of ['__dshDesireBlock', '__dshDesireBlocks', '__dshLongingNote', '__dshLongingEvent', '__dshLongingState', '__dshLongingProactive', '__dshLongingMarkInitiate', '__dshLongingPauseWord', '__dshLongingImageGate', '__dshLongingMarkImage', '__dshLongingRefresh', '__dshLongingDiary', '__dshLongingDiaryText', '__dshComfyUp', '__dshQqLastOwnerAt', '__dshLongingInternals', '__dshLongingBehavior', '__dshLongingReflect']) {
+    for (const k of ['__dshDesireBlock', '__dshDesireBlocks', '__dshLongingNote', '__dshLongingEvent', '__dshLongingState', '__dshLongingProactive', '__dshLongingMarkInitiate', '__dshLongingPauseWord', '__dshLongingImageGate', '__dshLongingMarkImage', '__dshLongingNoteFeel', '__dshLongingRefresh', '__dshLongingDiary', '__dshLongingDiaryText', '__dshComfyUp', '__dshQqLastOwnerAt', '__dshLongingInternals', '__dshLongingBehavior']) {
       try {
         delete globalThis[k]
       } catch {}
@@ -1027,6 +1092,9 @@ export function apply(ctx, configIn) {
       const q = buildQuery(state, eff, Math.floor(nowTs / 60_000))
       const results = await searchTopic(q, { limit: 5 })
       const topic = toTopic(results, Math.floor(nowTs / 60_000))
+      // 2026-11-21（审计 P1）：dispose 后在途的搜索不许把旧闭包的 state 写回盘
+      // （照 reflectNow 的 stillMine 写法——旧实例落盘会盖掉新实例的记录）
+      if (!stillMine()) return
       state = normalizeState({
         ...state,
         // 搜完压到 20，不归零：刚看完就不想再看，太假
@@ -1085,7 +1153,7 @@ export function apply(ctx, configIn) {
       }
     }
 
-    // 被晾着：超过 lonelyHours 没有消息 → 一天最多记一次失望。
+    // 被晾着：超过 lonelyHours 没有消息 → 12 小时最多记一次失望。
     // 按「距上次间隔」而不是按日期：23:50 和次日 00:10 不该算两次。
     const lonelyGapOk = Date.now() - num(state.lastLonelyAt) > 12 * 3_600_000
     if (isLonely(eff) && lonelyGapOk) {
@@ -1493,7 +1561,7 @@ export function apply(ctx, configIn) {
             name: { type: 'string' },
             text: { type: 'string' },
             minutes: { type: 'number' },
-            days: { type: 'number', description: '配 action=diary 用：读最近几天（默认 3）' },
+            days: { type: 'number', description: '配 action=diary 用：读最近几天（默认 7）' },
             // 2026-11-10（审计 A01）：description 里写了 recall 的参数，但 properties 一个都没声明 ——
             // 模型本来就不太会传 schema 以外的参数，严格校验的框架还会直接丢掉。
             since: {
@@ -1563,7 +1631,9 @@ export function apply(ctx, configIn) {
             return { ok: r.ok, text: r.text, ...(r.error ? { error: r.error } : {}) }
           }
           if (action === 'diary') {
-            const days = Math.max(1, Math.min(30, num(args?.minutes, num(settings()?.diaryDays, 1))))
+            // 2026-11-21（审计 P0-1）：原来读的是 args?.minutes——参数表声明的 days 从来没接线，
+          // 模型传 days 被静默丢弃（A01「分支在、参数没接」的复发）。
+          const days = Math.max(1, Math.min(30, num(args?.days, num(settings()?.diaryDays, 7))))
             const list = recentDiary(diary, days)
             return { ok: true, text: list.length ? list.map(formatDay).join('\n\n') : '还没有记录。' }
           }
@@ -1675,7 +1745,7 @@ export function apply(ctx, configIn) {
    * 安全词：通道插件认消息时用这个，不然面板里改「安全词」谁都不认。
    * 以前这个键在 longing 里没有读取点、dsh-qq 那边是硬编码正则。
    */
-  globalThis.__dshLongingPauseWord = () => String(settings()?.pauseWord ?? DEFAULT_PAUSE_WORD).trim()
+  globalThis.__dshLongingPauseWord = () => String(settings()?.pauseWord ?? '星期八').trim()
   // 2026-11-10：把行为参数暴露给通道（通道可以据此控制分段数/字数上限/接不接话）。
   // 插件这边已经把它注入注入块了，不改通道也有用。
   globalThis.__dshLongingBehavior = () => behaviorOf(state, settings())

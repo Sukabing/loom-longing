@@ -227,11 +227,11 @@ test('formatDay：同一条被记了四次，显示成 ×4，不画四遍', () =
     up: [{ t: 1, e: 'praise', note: '刚被夸过一句，心里还热着' }],
     down: [
       { t: 2, e: 'cold', note: '被冷了一下，热乎劲退了', n: 3 },
-      { t: 3, e: 'apologize', note: '他道过歉，气消了一半', detail: '抱歉，洛洛' },
+      { t: 3, e: 'apologize', note: '他道过歉，气消了一半', detail: '抱歉，小暗' },
     ],
     thoughts: [],
   }
   const text = formatDay(day)
   assert.match(text, /被冷了一下，热乎劲退了 ×3/)
-  assert.match(text, /抱歉，洛洛/, 'detail 优先于固定 note')
+  assert.match(text, /抱歉，小暗/, 'detail 优先于固定 note')
 })

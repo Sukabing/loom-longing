@@ -157,11 +157,11 @@ test('buildReflectPrompt：当天的事、状态、写过的话都在里面', ()
     day,
     dims: { lust: 61.4, lewd: 40, possess: 71, shame: 33, reason: 58, fatigue: 44, affection: 66 },
     previous: ['我在等他那句晚安。'],
-    persona: '洛洛',
+    persona: '小暗',
     now,
   })
   assert.ok(system.includes('第一人称'))
-  assert.ok(system.includes('洛洛'), '人设在 system 里')
+  assert.ok(system.includes('小暗'), '人设在 system 里')
   assert.ok(user.includes('好的：好事 0'))
   assert.ok(user.includes('难受的：坏事 0'))
   assert.ok(user.includes('性欲 61'), '状态进提示词')
@@ -188,10 +188,10 @@ test('extractThoughts：没有句号也照样留下', () => {
 })
 
 test('extractThoughts：对不上今天事实的句子进不来（不许捏造）', () => {
-  const facts = ['刚被夸过一句，心里还热着', '抱歉，洛洛']
+  const facts = ['刚被夸过一句，心里还热着', '抱歉，小暗']
   // ① 标了编号 → 有依据（编号会被剥掉）
   assert.deepEqual(extractThoughts('他夸我那句还在心里热着。[1]', { facts }), ['他夸我那句还在心里热着。'])
-  // ② 没标编号，但和事实有实词重合（抱歉/洛洛）→ 也算有依据
+  // ② 没标编号，但和事实有实词重合（抱歉/小暗）→ 也算有依据
   assert.deepEqual(extractThoughts('他跟我道了抱歉，我才慢慢缓过来。', { facts }), ['他跟我道了抱歉，我才慢慢缓过来。'])
   // ③ 凭空多出来的物件 → 进不来
   assert.deepEqual(extractThoughts('他袖口那颗扣子松了，我看了好几秒。', { facts }), [])

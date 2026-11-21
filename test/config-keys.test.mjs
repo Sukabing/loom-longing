@@ -40,7 +40,7 @@ function boot(over = {}) {
             : undefined,
     on: (ev, cb) => { if (ev === 'dispose') disposers.push(cb) },
   }
-  apply(ctx, { comfyEnabled: false, scheduleEnabled: false, peakWindow: '', factsFromLog: false, ...over })
+  apply(ctx, { comfyEnabled: false, scheduleEnabled: false, peakWindow: '', ...over })
   const token = readFileSync(join(home, 'dsh-longing', '面板令牌.txt'), 'utf8').trim()
   const call = async (method, url, body) => {
     const r = new EventEmitter()

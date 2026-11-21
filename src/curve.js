@@ -17,6 +17,9 @@ export const STATE_KEYS = [
   // 下次启动就会拿配置里的旧快照反过来盖掉真实账本（每小时/每天的额度算错）。
   'proactiveLog', 'lastInitiateAt', 'lastInitiateInfo',
   'imageLog', 'lastImageAt', 'lastImageInfo',
+  // 内心自述（v1.16.0）：她自己的第一人称记录（feel.js）。
+  // 同样不能进面板配置 —— 否则哪天被快照进配置文件，下次启动会拿旧快照盖掉她的心理历史。
+  'feelings',
 ]
 
 /** 六个核心数值维 + 好感，共七个。 */

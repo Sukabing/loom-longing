@@ -103,7 +103,7 @@ export function recordEvent(diary, ev) {
     return out
   }
   const entry = { t: now, e: name, note: noteText }
-  // 2026-11-09（私有定制）：note 是固定文案，只有类型。detail 才是「他到底说了什么」——
+  // 2026-11-09：note 是固定文案，只有类型。detail 才是「他到底说了什么」——
   // 日记要写事实，靠的就是这个字段。src 记来源（panel / tool / log），方便回溯。
   if (detailText) entry.detail = detailText
   const src = String(ev?.src ?? '').trim()

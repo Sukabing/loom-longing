@@ -378,7 +378,7 @@ const EV_GOOD = ['praise','comfort','intimate','desire','protect','apologize','p
 const EV_BAD = ['cold','reject','ignore','mentionOther','compare','blame','lie','leave','force','bodyShame','neglect']
 
 async function fireEvent(name){
-  // 2026-11-09（私有定制 B）：带一句原话，日记里才有「他到底说了什么」
+  // 2026-11-09：带一句原话，日记里才有「他到底说了什么」
   const box = $('evDetail')
   const detail = ((box && box.value) || '').trim()
   const r = await jpost(API+'/event', { name, detail })

@@ -277,7 +277,9 @@ test('调用方只给几个键，也要得到全部默认值', async () => {
   // 11-09 加 ownerRef），其中 8 项是「七维 + scene 的初始值」，属状态、API 不返回 → 95
   // 2026-11-10（审计 A06）：加了 autoEventEnabled / anchorEnabled +
   // 三个锚点参数，103 → 108，API 95 → 100
-  assert.equal(keys.length, 100, `实际 ${keys.length} 项`)
+  // 2026-11-21（v1.16.0）：内心自述层加 feelEnabled / feelMaxChars / feelInjectCount /
+  // feelStaleHours / feelDriftMin，GET /api/config 100 → 105（feelEnabled 公共版默认关）
+  assert.equal(keys.length, 104, `实际 ${keys.length} 项`)
   assert.ok('personaName' in cfg.json && 'proactivePerHour' in cfg.json)
   assert.ok(!('lust' in cfg.json) && !('scene' in cfg.json), '状态键不该出现在配置接口里')
 })

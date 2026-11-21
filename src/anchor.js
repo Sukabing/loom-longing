@@ -18,13 +18,11 @@
  *
  * 和 recentEvents 的分工：
  *   recentEvents  30 分钟内   → 进注入块（「刚才的事还留在心里：…」），带情绪余温
- *   anchors       5 天半衰期  → 进上下文但更淡（「这阵子老是…」），改底色倾向
+ *   anchors       5 天半衰期  → 不进上下文，`action=recall source=anchor` 按需查（「还压在心上」）
  */
 
 /** 半衰期（天）。文档实测值：5 天。 */
 const HALF_LIFE_MS = 5 * 86_400_000
-/** 单方向最多留几个（正面 / 负面各算）。 */
-const MAX_PER_TONE = 8
 /** 总上限，防止 state 无限增长。 */
 const MAX_TOTAL = 12
 /** 低于这个强度就不算锚点，直接丢 —— 打卡式的「嗯」「哦」不该留下。 */
@@ -123,7 +121,7 @@ export function decayedStrength(anchor, now = Date.now(), halfLifeMs = HALF_LIFE
 
 /**
  * 裁掉衰减到没意义的、超出上限的。
- * 正的负的各留 MAX_PER_TONE 个，总数不超过 MAX_TOTAL，按「现在的强度」排。
+ * 正的负的各留约总量一半（下限 4），总数不超过 MAX_TOTAL，按「现在的强度」排。
  */
 export function pruneAnchors(anchors, now = Date.now(), opts = {}) {
   const maxTotal = Math.max(1, Math.min(40, Number(opts?.maxTotal) || MAX_TOTAL))
@@ -149,42 +147,3 @@ export function pruneAnchors(anchors, now = Date.now(), opts = {}) {
   return kept
 }
 
-/**
- * 当前还活着的锚点（按现强度降序）。
- * @returns {Array<{name, tone, at, strength, decayed}>}
- */
-export function activeAnchors(state, now = Date.now()) {
-  const list = (Array.isArray(state?.anchors) ? state.anchors : [])
-    .map((a) => ({ ...a, decayed: decayedStrength(a, now) }))
-    .filter((a) => a.decayed >= MIN_STRENGTH * 0.5)
-    .sort((x, y) => y.decayed - x.decayed)
-  return list
-}
-
-/**
- * 注入用的一句话。没锚点返回空串（调用方直接拼，不会多出空行）。
- *
- * 写法遵循文档 5 节：不给情绪名、不给分数，只说「最近老是」这件事本身。
- * 强度按衰减后的值分档：≥2.5 说重一点，1~2.5 说淡一点。
- *
- * @param {object} state
- * @param {object} events  EVENTS 表（拿 note）
- * @param {number} now
- * @returns {string} 例：「这阵子老是：被冷了一下，热乎劲退了；你道过歉，气消了一半。\n」
- */
-export function anchorLine(state, events, now = Date.now()) {
-  const live = activeAnchors(state, now)
-  if (!live.length) return ''
-
-  // 只取最强的两条：多了就变成流水账，反而稀释
-  const top = live.slice(0, 2)
-  const notes = top.map((a) => {
-    const note = events?.[a.name]?.note
-    return note ? String(note) : ''
-  }).filter(Boolean)
-  if (!notes.length) return ''
-
-  const heaviest = top[0].decayed
-  const lead = heaviest >= 2.5 ? '这阵子一直压着：' : '最近心里有点：'
-  return `${lead}${notes.join('；')}。\n`
-}
