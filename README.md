@@ -1,4 +1,6 @@
-# dsh-longing（暗涌）
+# Loom Longing（暗涌）
+
+[Loom Project](https://github.com/Sukabing/loom-project) 的可选 DSH 插件。此仓库 fork 自 [mearihaka/dsh-longing](https://github.com/mearihaka/dsh-longing)，保留上游 MIT 许可和 `dsh-longing` 插件标识。本 fork 提供适配宽屏和竖屏的终端面板。
 
 **让她有「今天」。**
 
@@ -378,6 +380,17 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 
 **只有行为参数会被保存**：点「保存设置」绝不会把当时的状态快照写进配置 —— 否则重启就会把数值
 倒回上一次保存设置那一刻。
+
+#### 终端面板
+
+启动 DSH Web 后，在交互式终端运行 `dsh-longing-tui`。从源码也可以运行 `node bin/dsh-longing-tui.js`。
+默认连接 `http://127.0.0.1:3080/dsh-longing`，从状态目录读取面板令牌。
+不同端口可传入第一个参数或设置 `DSH_LONGING_URL`，可用第二个参数指定令牌文件。
+
+- `Tab` / `Shift+Tab` 切换状态、历史、日记和设置；用 ↑↓ 选一项，按 Enter 操作。宽窗口左右分栏，窄窗口上下显示。窄屏下可按 Enter 展开历史或日记，Esc 返回列表。
+- 修改数字时直接输入，或用 ←→ 微调、`+` / `-` 大步调整。布尔设置用空格切换。Enter 保存，Esc 放弃；编辑框会显示允许范围。直接调整状态值前，面板会确认是否开启调试模式。
+- 历史页用 `t` 切换采样范围，←→ 查看采样。日记页按 `n` 写一条，PgUp / PgDn 滚动正文。
+- 状态每五秒刷新。按 `r` 手动刷新，`?` 查看操作提示，`q` 退出。原有 `:` 命令也可继续使用。
 
 ### 8.2 工具（给模型用的）
 

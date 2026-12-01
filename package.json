@@ -4,11 +4,14 @@
   "description": "Longing (暗涌): 会流动的欲望状态 —— 七维数值互相牵制、向上限收敛、被一句话推动；带网页面板、心情日记和第一人称注入块，可接入任意聊天通道。",
   "type": "module",
   "main": "./src/index.js",
+  "bin": {
+    "dsh-longing-tui": "bin/dsh-longing-tui.js"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mearihaka/dsh-longing.git"
+    "url": "git+https://github.com/Sukabing/loom-longing.git"
   },
-  "homepage": "https://github.com/mearihaka/dsh-longing#readme",
+  "homepage": "https://github.com/Sukabing/loom-longing#readme",
   "bugs": {
     "url": "https://github.com/mearihaka/dsh-longing/issues"
   },
@@ -50,6 +53,8 @@
     }
   },
   "files": [
+    "bin",
+    "tools/_paths.mjs",
     "src",
     "panel",
     "docs",
