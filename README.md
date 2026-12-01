@@ -383,7 +383,7 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 
 #### 终端面板
 
-启动 DSH Web 后，在交互式终端运行 `dsh-longing-tui`。从源码也可以运行 `node bin/dsh-longing-tui.js`。
+启动 DSH Web 后，在交互式终端运行 `loom-longing-tui`。从源码也可以运行 `node bin/loom-longing-tui.js`。
 默认连接 `http://127.0.0.1:3080/dsh-longing`，从状态目录读取面板令牌。
 不同端口可传入第一个参数或设置 `DSH_LONGING_URL`，可用第二个参数指定令牌文件。
 

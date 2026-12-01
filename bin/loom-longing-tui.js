@@ -7,7 +7,7 @@ import { DIM_NAMES } from '../src/feel.js'
 import { formatDay } from '../src/diary.js'
 import { stateDir } from '../tools/_paths.mjs'
 
-const usage = '用法：dsh-longing-tui [本机 DSH Web 地址] [令牌文件]'
+const usage = '用法：loom-longing-tui [本机 DSH Web 地址] [令牌文件]'
 if (process.argv.includes('--help')) {
   console.log(usage + '\n默认地址 http://127.0.0.1:3080/dsh-longing，可用 DSH_LONGING_URL 覆盖。')
   process.exit(0)

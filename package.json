@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./src/index.js",
   "bin": {
-    "dsh-longing-tui": "bin/dsh-longing-tui.js"
+    "loom-longing-tui": "bin/loom-longing-tui.js"
   },
   "repository": {
     "type": "git",
