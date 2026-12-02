@@ -7,27 +7,30 @@ import { DIM_NAMES } from '../src/feel.js'
 import { formatDay } from '../src/diary.js'
 import { stateDir } from '../tools/_paths.mjs'
 
-const usage = '用法：loom-longing-tui [本机 DSH Web 地址] [令牌文件]'
+const usage = '用法：loom-longing-tui [--status] [本机 DSH 地址] [令牌文件]'
+const args = process.argv.slice(2)
+const statusOnly = args[0] === '--status'
+if (statusOnly) args.shift()
 if (process.argv.includes('--help')) {
   console.log(usage + '\n默认地址 http://127.0.0.1:3080/dsh-longing，可用 DSH_LONGING_URL 覆盖。')
   process.exit(0)
 }
 
 const { stdin: input, stdout: output } = process
-if (!input.isTTY || !output.isTTY) {
+if (!statusOnly && (!input.isTTY || !output.isTTY)) {
   console.error(usage + '\n请在交互式终端运行。')
   process.exit(1)
 }
 
 let base, token
 try {
-  base = new URL(process.argv[2] || process.env.DSH_LONGING_URL || 'http://127.0.0.1:3080')
+  base = new URL(args[0] || process.env.DSH_LONGING_URL || 'http://127.0.0.1:3080')
   if (!['http:', 'https:'].includes(base.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname)
     || base.username || base.password || base.search || base.hash) {
     throw new Error('请填写本机 DSH Web 的 HTTP(S) 地址。')
   }
   base.pathname = base.pathname.replace(/\/+$/, '') || '/dsh-longing'
-  const file = process.argv[3] || join(stateDir(), '面板令牌.txt')
+  const file = args[1] || join(stateDir(), '面板令牌.txt')
   token = (await readFile(file, 'utf8')).trim()
   if (!token) throw new Error('面板令牌文件为空。')
 } catch (error) {
@@ -47,20 +50,35 @@ async function api(route, body) {
     signal: AbortSignal.timeout(5000),
     redirect: 'error',
   })
+  if (route === 'status' && response.ok && response.headers.get('content-type')?.startsWith('text/plain')) {
+    return response.text()
+  }
   const data = await response.json().catch(() => null)
   if (!response.ok || data?.error || data?.ok === false || data === null) {
     throw new Error(data?.hint || data?.error || (response.status === 401
-      ? '令牌无效，请检查面板令牌文件。' : '面板返回 HTTP ' + response.status))
+      ? '令牌无效，请检查面板令牌文件。' : 'Longing 返回 HTTP ' + response.status))
   }
   return data
 }
 
-const tabs = ['状态', '历史', '日记', '设置']
-const routes = ['state', 'history', 'diary?days=30', 'config']
+if (statusOnly) {
+  try {
+    console.log(await api('status'))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
+  process.exit()
+}
+
+const tabs = ['总览', '情绪', '历史', '日记', '个人与设置']
+const routes = ['life', 'state', 'history', 'diary?days=30', 'config']
+const [LIFE, MOOD, HISTORY, DIARY, SETTINGS] = routes.keys()
 const historyFields = [['l', 'lust'], ['d', 'lewd'], ['p', 'possess'], ['a', 'affection']]
 const ranges = [12, 48, 144, 288]
 const settings = {
   personaName: { label: '显示名称', help: '面板和日记使用的称呼。', type: 'text' },
+  personaNote: { label: '人设补充', help: '会注入到角色提示。', type: 'text' },
   channels: { label: '启用通道', help: '用逗号分隔通道名，例如 web, qq。清空可取消全部。', type: 'channels' },
   debugMode: { label: '调试模式', help: '打开后可以直接调整状态页上的七个数值。', type: 'boolean' },
   decayPerHour: { label: '每小时衰减', help: '每小时随时间自然下降的幅度。', min: 0, max: 30, step: 1 },
@@ -119,12 +137,23 @@ function fit(text, width) {
 function options() {
   const { data } = current()
   if (!data) return []
-  if (tab === 0) {
+  if (tab === LIFE) {
+    const world = data.environment
+    return [
+      { key: 'task', title: '当前任务' },
+      ...(data.status?.taskOverride ? [{ key: 'follow', title: '跟随日程' }] : []),
+      { key: 'schedule', title: '今日日程' },
+      ...(world?.exits ?? []).map(room => ({ key: 'move', title: '移动到 ' + room.name, target: room.id })),
+      ...(world?.outfits ?? []).filter(outfit => outfit.id !== world.outfit?.id)
+        .map(outfit => ({ key: 'wear', title: '换上 ' + outfit.name, target: outfit.id })),
+    ]
+  }
+  if (tab === MOOD) {
     return [...DIMS.map((key) => ({ key, title: DIM_NAMES[key] + '  ' + shown(data[key]) })),
       { key: 'pause', title: '设置暂停时长' }, { key: 'resume', title: '恢复运行' }]
   }
-  if (tab === 1) return historyFields.map(([key, dim]) => ({ key, title: DIM_NAMES[dim] }))
-  if (tab === 2) return (data.days || []).map((day) => ({ title: day.date, day }))
+  if (tab === HISTORY) return historyFields.map(([key, dim]) => ({ key, title: DIM_NAMES[dim] }))
+  if (tab === DIARY) return (data.days || []).map((day) => ({ title: day.date, day }))
   return Object.entries(settings).filter(([key]) => Object.hasOwn(data, key)).map(([key, field]) => {
     const value = data[key]
     return { key, title: field.label + '  ' + (typeof value === 'boolean' ? value ? '开' : '关' : '') }
@@ -151,7 +180,28 @@ function chart(points, key, width, height) {
 function detail(item, width, bodyHeight) {
   const { data } = current()
   if (!data) return busy ? '正在读取…' : '暂无数据。按 r 重试。'
-  if (tab === 0) {
+  if (tab === LIFE) {
+    const status = data.status
+    if (!status) return '当前 DSH 尚未加载总控台接口。'
+    const lines = [
+      status.short,
+      '地点 ' + (status.location || '未知'),
+      '穿着 ' + (status.outfit || '未知'),
+      (status.taskOverride ? '手动任务 ' : '日程任务 ') + (status.task || '暂无'),
+    ]
+    if (item?.key === 'schedule') {
+      const schedule = data.schedule
+      lines.push('', schedule ? schedule.date + ' · ' + schedule.timeZone : '日程未启用',
+        ...(schedule?.items ?? []).map(entry => [
+          entry.start === schedule.current?.start ? '▶' : ' ',
+          entry.start + '–' + entry.end, entry.activity, entry.location || entry.scene,
+        ].filter(Boolean).join(' ')))
+    } else if (item) {
+      lines.push('', 'Enter ' + (item.key === 'task' ? '编辑任务' : item.title))
+    }
+    return lines.join('\n')
+  }
+  if (tab === MOOD) {
     const heading = [`档位 ${data.urge ?? '—'} · ${data.mode ?? '—'}`,
       data.paused ? '暂停至 ' + time(data.pausedUntil) : '运行中',
       data.scene ? '场景 ' + data.scene : ''].filter(Boolean)
@@ -168,11 +218,11 @@ function detail(item, width, bodyHeight) {
     }
     return [...lines, '', ...heading, '', '更新 ' + time(data.updatedAt)].join('\n')
   }
-  if (tab === 1) {
+  if (tab === HISTORY) {
     const points = data.slice(-ranges[range])
     return item ? chart(points, item.key, width, clamp(bodyHeight - 3, 2, 11)) : '暂无历史'
   }
-  if (tab === 2) return item ? formatDay(item.day) : '暂无日记。按 N 写一条。'
+  if (tab === DIARY) return item ? formatDay(item.day) : '暂无日记。按 N 写一条。'
   if (!item) return '暂无可用设置'
   const field = settings[item.key]
   const value = data[item.key]
@@ -209,10 +259,10 @@ function render() {
     : [
       columns() < 36 ? 'Tab 切页 · ↑↓ 选择\nEnter 操作' : 'Tab 切页 · ↑↓ 选择 · Enter 操作',
       detailOnly && !wide() ? 'Esc 返回列表 · PgUp/PgDn 滚动'
-        : tab === 1 ? '←→ 采样 · T 采样范围' : tab === 2 ? 'N 写日记 · PgUp/PgDn 滚动' : 'PgUp/PgDn 滚动详情',
+        : tab === HISTORY ? '←→ 采样 · T 采样范围' : tab === DIARY ? 'N 写日记 · PgUp/PgDn 滚动' : 'PgUp/PgDn 滚动详情',
       columns() < 28 ? 'R 刷新 ? 帮助 Q 退出' : 'R 刷新 · ? 帮助 · Q 退出',
     ].join(wide() ? '  ' : '\n')
-  const header = wrap('暗涌  ' + tabsLine, width)
+  const header = wrap((views[LIFE].data?.profile?.name || 'Longing') + ' · 个人总控台  ' + tabsLine, width)
   const footerLines = wrap(footer, width)
   const status = notice ? wrap(notice, width).slice(0, 2) : []
   const height = Math.max(1, rows() - header.length - footerLines.length - status.length - 3)
@@ -285,14 +335,28 @@ function editDimension(key) {
 function activate() {
   const item = options()[current().cursor]
   if (!item) return
-  if (tab === 0) {
+  if (tab === LIFE) {
+    if (item.key === 'schedule') {
+      current().detailOnly = !current().detailOnly
+      current().detailTop = 0
+    } else if (item.key === 'task') {
+      openEditor({ type: 'text', maxLength: 80 }, current().data.task ?? '',
+        (task) => api('life', { action: 'task', task }), '当前任务', '清空后将跟随日程。')
+    } else if (item.key === 'follow') {
+      openEditor({ type: 'confirm' }, '', () => api('life', { action: 'task', task: '' }), '跟随日程')
+    } else {
+      openEditor({ type: 'confirm' }, '', () => api('life', { action: item.key, target: item.target }), item.title)
+    }
+    return
+  }
+  if (tab === MOOD) {
     if (item.key === 'pause') {
       openEditor({ min: 1, max: 1440, step: 5, integer: true }, '30',
         (minutes) => api('pause', { minutes }), '暂停时长', '单位是分钟。')
     } else if (item.key === 'resume') {
       openEditor({ type: 'confirm' }, '', () => api('resume', {}), '恢复运行', '这会立即结束暂停。')
     } else editDimension(item.key)
-  } else if (tab === 3) {
+  } else if (tab === SETTINGS) {
     const field = settings[item.key]
     const value = current().data[item.key]
     openEditor(field, field.type === 'boolean' ? value : Array.isArray(value) ? value.join(', ') : String(value ?? ''),
@@ -301,7 +365,7 @@ function activate() {
     current().detailOnly = !current().detailOnly
     current().detailTop = 0
   } else {
-    notice = tab === 1 ? '←→ 查看采样，T 切换采样范围。' : 'PgUp / PgDn 滚动日记正文。'
+    notice = tab === HISTORY ? '←→ 查看采样，T 切换采样范围。' : 'PgUp / PgDn 滚动日记正文。'
   }
 }
 
@@ -383,7 +447,7 @@ function editKey(char, key) {
       editor.value = Array.from(editor.value).slice(0, -1).join('')
       editor.typing = true
     } else if (char && !key.ctrl && !key.meta && (field.min === undefined || /^[\d.]$/.test(char))) {
-      const maxLength = field.min === undefined ? field.type === 'diary' ? 4000 : 400 : 12
+      const maxLength = field.maxLength ?? (field.min === undefined ? field.type === 'diary' ? 4000 : 400 : 12)
       const next = field.min !== undefined && !editor.typing ? char : editor.value + char
       editor.value = clean(next).replace(/\n/g, ' ').slice(0, maxLength)
       editor.typing = true
@@ -429,14 +493,14 @@ input.on('keypress', (char, key = {}) => {
     }
   } else if (key.name === 'pageup' || key.name === 'pagedown') {
     view.detailTop += (key.name === 'pageup' ? -1 : 1) * Math.max(1, rows() - 10)
-  } else if (tab === 1 && ['left', 'right'].includes(key.name)) {
+  } else if (tab === HISTORY && ['left', 'right'].includes(key.name)) {
     sample = clamp(sample + (key.name === 'left' ? 1 : -1), 0, Math.max(0, Math.min(ranges[range], view.data?.length || 0) - 1))
     view.detailTop = 0
-  } else if (tab === 1 && letter === 't') {
+  } else if (tab === HISTORY && letter === 't') {
     range = (range + 1) % ranges.length
     sample = view.detailTop = 0
     notice = `显示最近 ${ranges[range]} 个采样`
-  } else if (tab === 2 && letter === 'n') {
+  } else if (tab === DIARY && letter === 'n') {
     openEditor({ type: 'diary' }, '', (text) => api('diary', { text }), '写日记', '输入想记下的内容。')
   } else if (char === ':') openEditor({ type: 'text' }, '', execute, '输入命令', 'pause 分钟 / resume / diary 正文 / set 键 JSON值')
   else if (letter === 'r') void refresh()
@@ -445,6 +509,6 @@ input.on('keypress', (char, key = {}) => {
 })
 input.resume()
 setInterval(() => {
-  if (tab === 0 && !editor) void refresh({ quiet: true })
+  if ((tab === LIFE || tab === MOOD) && !editor) void refresh({ quiet: true })
 }, 5000)
 await refresh()
