@@ -208,8 +208,15 @@ test('DSH 设置页改的配置不会被上次启动写下的快照盖住', asyn
   assert.equal(cfg2.json.decayPerHour, 5, '面板改过的键重启后仍按面板走')
 })
 
-test('面板 HTML：占位符都被替换，没填名字也不残留作者的角色名', async () => {
+test('浏览器面板默认关闭，TUI 仍可读取状态', async () => {
   const { call } = boot()
+  assert.equal((await call('GET', '/dsh-longing')).code, 404)
+  assert.equal((await call('GET', '/dsh-longing/wallpaper')).code, 404)
+  assert.equal((await call('GET', '/dsh-longing/api/state')).code, 200)
+})
+
+test('面板 HTML：占位符都被替换，没填名字也不残留作者的角色名', async () => {
+  const { call } = boot({ config: { webManagement: true } })
   const page = await call('GET', '/dsh-longing')
   assert.equal(page.code, 200)
   assert.doesNotMatch(page.body, /__TOKEN_FILE__/)
@@ -219,7 +226,7 @@ test('面板 HTML：占位符都被替换，没填名字也不残留作者的角
 })
 
 test('填了 personaName 就用在面板标题上', async () => {
-  const { call } = boot({ config: { personaName: '小满' } })
+  const { call } = boot({ config: { personaName: '小满', webManagement: true } })
   const page = await call('GET', '/dsh-longing')
   assert.match(page.body, /小满 · 欲望面板/)
 })
@@ -279,7 +286,7 @@ test('调用方只给几个键，也要得到全部默认值', async () => {
   // 三个锚点参数，103 → 108，API 95 → 100
   // 2026-11-21（v1.16.0）：内心自述层加 feelEnabled / feelMaxChars / feelInjectCount /
   // feelStaleHours / feelDriftMin，GET /api/config 100 → 105（feelEnabled 公共版默认关）
-  assert.equal(keys.length, 104, `实际 ${keys.length} 项`)
+  assert.equal(keys.length, 105, `实际 ${keys.length} 项`)
   assert.ok('personaName' in cfg.json && 'proactivePerHour' in cfg.json)
   assert.ok(!('lust' in cfg.json) && !('scene' in cfg.json), '状态键不该出现在配置接口里')
 })

@@ -38,6 +38,7 @@ export function validatePatch(patch = {}) {
 
 export const ConfigSchema = Schema.object({
   enabled: Schema.boolean().default(true).description('总开关'),
+  webManagement: Schema.boolean().default(false).description('启用浏览器管理面板'),
 
   // ── 通道绑定（多选）──
   channels: Schema.array(Schema.string())

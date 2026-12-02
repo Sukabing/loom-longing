@@ -79,6 +79,7 @@ const NUM_KEYS = new Set([
   'anchorHalfLifeDays', 'anchorMinStrength', 'anchorMaxTotal',
 ])
 const BOOL_KEYS = new Set([
+  'webManagement',
   'enabled', 'stealthInjection', 'autoInitiate', 'nsfwEnabled', 'nsfwImages', 'curveEnabled', 'presetsEnabled', 'voiceEnabled',
   'memoryEnabled', 'scheduleEnabled', 'pauseEnabled', 'ownerOnly', 'comfyEnabled', 'comfyAutoLaunch',
   'couplingEnabled', 'debugMode', 'feedbackThink', 'feedbackHint', 'feedbackSpeak', 'feedbackAct', 'unlocksEnabled',
@@ -1427,6 +1428,7 @@ export function apply(ctx, configIn) {
           return json(res, { launched, ...comfy })
         }
         if (url.startsWith('/dsh-longing/api/comfy')) return json(res, comfy)
+        if (settings().webManagement !== true || req.method !== 'GET') return send(res, 404, 'not found')
         if (url.startsWith('/dsh-longing/wallpaper')) {
           const f = join(panelDir, 'wallpaper.jpg')
           if (!existsSync(f)) return send(res, 404, 'no wallpaper')

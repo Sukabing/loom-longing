@@ -182,12 +182,9 @@ statePath（显式配）> DSH_LONGING_DIR 环境变量 > DSH 给的插件家目�
 
 ### 6.4 打开面板
 
-```
-http://127.0.0.1:<DSH端口>/dsh-longing
-```
+在 DSH Web 启动后运行 `loom-longing-tui`。安装包提供该命令，源码也可用 `node bin/loom-longing-tui.js` 启动。
 
-首次打开要粘一次令牌（内容在 `<状态目录>/面板令牌.txt`），存在 `sessionStorage` 里，关掉标签页就没了。
-也可以直接带参数进：`…/dsh-longing?token=<令牌>`。
+如需浏览器面板，在 profile 配置中把 `dsh-longing` 的 `webManagement` 设为 `true`，然后访问 `http://127.0.0.1:<DSH端口>/dsh-longing`，用状态目录中的面板令牌登录。
 
 ### 6.5 装完自检（四条，都能过就算装好了）
 
@@ -236,11 +233,11 @@ node --test --test-concurrency=1
     debugMode: true                               # 想直接拖滑块改数值时
 ```
 
-### 7.3 配置项总表（schema 112 项；`GET /api/config` 返回 104 项）
+### 7.3 配置项总表（schema 113 项；`GET /api/config` 返回 105 项）
 
-下面 112 项是 `src/config.js` 里声明的全部配置。其中 8 项（`lust / lewd / possess / shame / resist /
+下面 113 项是 `src/config.js` 里声明的全部配置。其中 8 项（`lust / lewd / possess / shame / resist /
 fatigue / affection / scene`）是**初始数值**，属状态、面板和 API 都不返回（见 4.4），所以
-`GET /api/config` 实际回 104 项。
+`GET /api/config` 实际回 105 项。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -382,6 +379,10 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 倒回上一次保存设置那一刻。
 
 #### 终端面板
+默认使用终端面板。浏览器页面默认关闭，终端仍通过 DSH Web 宿主访问 API。
+如需浏览器面板，可在 profile 的 `cordis.patch.yml` 中为 `dsh-longing` 设置 `webManagement: true`。
+
+
 
 启动 DSH Web 后，在交互式终端运行 `loom-longing-tui`。从源码也可以运行 `node bin/loom-longing-tui.js`。
 默认连接 `http://127.0.0.1:3080/dsh-longing`，从状态目录读取面板令牌。
@@ -1154,7 +1155,7 @@ src/events.js     事件表与冲击（纯函数，有测试）
 src/diary.js      心情日记
 src/unlock.js     渐进解锁
 src/proactive.js  主动开口 / 发图的判据与账本（纯函数，有测试）
-src/config.js     全部配置项（schemastery，112 项）
+src/config.js     全部配置项（schemastery，113 项）
 panel/index.html  面板（单文件，无构建，无外部资源）
 test/             node --test 用例（222 条，11 个文件）
 tools/preview.mjs 命令行预览：看现在到底注入了什么
