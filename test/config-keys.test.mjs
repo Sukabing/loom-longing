@@ -86,7 +86,7 @@ test('schema 里每个可写键都在 ALLOWED_KEYS 里（防第四次）', async
 
   // 从 config.js 抓 schema 的全部键（含换行写法 `Schema\n  .number()`）
   const schemaKeys = [...cfgSrc.slice(cfgSrc.indexOf('export const ConfigSchema'))
-    .matchAll(/^(\s+)(\w+):\s*Schema[.\n]/gm)].map((m) => m[2])
+    .matchAll(/^(\s+)(\w+):\s*Schema(?:\.|\r?\n)/gm)].map((m) => m[2])
 
   // 状态初始键不进配置接口，也不算可写
   const STATE_INIT = new Set(['lust', 'lewd', 'possess', 'shame', 'resist', 'fatigue', 'affection', 'scene'])
@@ -112,7 +112,7 @@ test('ALLOWED_KEYS 里没有 schema 已经删掉的死键', async () => {
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   const cfgSrc = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8')
   const schemaKeys = new Set([...cfgSrc.slice(cfgSrc.indexOf('export const ConfigSchema'))
-    .matchAll(/^(\s+)(\w+):\s*Schema[.\n]/gm)].map((m) => m[2]))
+    .matchAll(/^(\s+)(\w+):\s*Schema(?:\.|\r?\n)/gm)].map((m) => m[2]))
   const grab = (name) => {
     const m = src.match(new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`))
     return m ? [...m[1].matchAll(/'([\w]+)'/g)].map((x) => x[1]) : []
