@@ -231,6 +231,35 @@ test('填了 personaName 就用在面板标题上', async () => {
   assert.match(page.body, /小满 · 欲望面板/)
 })
 
+test('总控台状态接口沿用令牌，优先显示公寓地点和手动任务', async (t) => {
+  const { call, dir } = boot({ config: { targetSessionId: 'console-owner', scene: '旧地点' } })
+  globalThis.__angelWorldSnapshot = (id) => id === 'console-owner'
+    ? { room: { name: '客厅' }, outfit: { name: '睡衣' } } : null
+  globalThis.__dshDailyScheduleSnapshot = (id) => id === 'console-owner'
+    ? { current: { location: '办公室', activity: '开会' } } : null
+  t.after(() => {
+    delete globalThis.__angelWorldSnapshot
+    delete globalThis.__dshDailyScheduleSnapshot
+  })
+  const api = '/dsh-longing/api'
+  assert.equal((await call('GET', api + '/status', undefined, '')).code, 401)
+  assert.match((await call('GET', api + '/status')).type, /^text\/plain/)
+  assert.equal((await call('GET', api + '/status')).body, '客厅-开会')
+
+  const task = '整理项目文档并检查构建结果'
+  const update = await call('POST', api + '/life', { action: 'task', task })
+  assert.equal(update.json.status.task, task)
+  assert.equal(update.json.status.outfit, '睡衣')
+  assert.equal(JSON.parse(readFileSync(join(dir, '欲望状态.json'), 'utf8')).currentTask, task)
+  assert.equal((await call('GET', api + '/status')).body, '客厅-整理项目文档并')
+
+  assert.equal((await call('POST', api + '/life', { action: 'task', task: '' })).json.status.short, '客厅-开会')
+  delete globalThis.__angelWorldSnapshot
+  assert.equal((await call('GET', api + '/status')).body, '办公室-开会')
+  delete globalThis.__dshDailyScheduleSnapshot
+  assert.equal((await call('GET', api + '/status')).body, '旧地点')
+})
+
 test('主动发图跟着 autoInitiate 走：没开就一张都不发', () => {
   const base = { everContacted: true, lust: 80, lewd: 70, affection: 70 }
   assert.equal(imageGate({ cfg: { autoInitiate: false }, state: base }).reason, 'autooff')
@@ -286,7 +315,7 @@ test('调用方只给几个键，也要得到全部默认值', async () => {
   // 三个锚点参数，103 → 108，API 95 → 100
   // 2026-11-21（v1.16.0）：内心自述层加 feelEnabled / feelMaxChars / feelInjectCount /
   // feelStaleHours / feelDriftMin，GET /api/config 100 → 105（feelEnabled 公共版默认关）
-  assert.equal(keys.length, 105, `实际 ${keys.length} 项`)
+  assert.equal(keys.length, 106, `实际 ${keys.length} 项`)
   assert.ok('personaName' in cfg.json && 'proactivePerHour' in cfg.json)
   assert.ok(!('lust' in cfg.json) && !('scene' in cfg.json), '状态键不该出现在配置接口里')
 })

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveConsoleStatus, statusText } from './console-status.js'
 import { ConfigSchema, validatePatch } from './config.js'
 import { addThought, formatDay, noteReflect, pruneDiary, recentDiary, recordEvent, replaceThoughts, todayOf } from './diary.js'
 // 2026-11-08：日记改由她自写（当天事件 + 七维状态 → 模型 → 一两句第一人称）。
@@ -140,7 +141,7 @@ function nextWriteSeq(file) {
   return n
 }
 
-function writeJson(file, data, logger) {
+function writeJson(file, data, logger, retries = 4) {
   // 原子写：临时文件 + rename。Windows 上被占用会 EPERM，用 setTimeout 异步重试。
   // 重试前先看目标文件的 mtime：如果在我们写 tmp 之后有人写过，说明对方的数据更新，
   // 我们这份是旧快照 —— 直接放弃，别把别人的更新盖回去（那会静默丢事件增量）。
@@ -176,7 +177,7 @@ function writeJson(file, data, logger) {
         renameSync(tmp, file)
         ok = true
       } catch (e) {
-        if (n < 4) {
+        if (n < retries) {
           const t = setTimeout(() => attempt(n + 1), 20 * (n + 1))
           t?.unref?.()
         } else {
@@ -235,7 +236,7 @@ function homeDirOf(ctx, logger) {
 }
 
 export function apply(ctx, configIn) {
-  const logger = ctx?.logger ?? console
+  const logger = ctx?.inject ? console : ctx?.logger ?? console
   // DSH 正常会先把 schema 默认值填好再交给 apply()；但别的插件、脚本、测试直接调 apply()
   // 时只会拿到调用方写的那几个键 —— 这时面板会变成「只有一项配置」，看起来像插件坏了。
   // 自己补一次全量默认值，任何入口进来都得到同一份全量默认值。
@@ -247,6 +248,7 @@ export function apply(ctx, configIn) {
       return { ...(configIn ?? {}) }
     }
   })()
+  const targetSessionId = String(config?.targetSessionId ?? '').trim()
   const statePath = String(config?.statePath ?? '').trim()
   // 目录优先级：显式 statePath > 环境变量 > 插件家目录。
   // 绝对不碰任何具体盘符 —— 这里以前是 cwd/workspace。
@@ -455,8 +457,8 @@ export function apply(ctx, configIn) {
   }
 
   /** 落盘快照：只在写文件时取两位小数，内存里保持连续值（否则每分钟 0.005 的衰减会被抹平）。 */
-  function snapState() {
-    const out = { ...state }
+  function snapState(value = state) {
+    const out = { ...value }
     for (const k of VALUE_KEYS) out[k] = round2(out[k])
     return out
   }
@@ -1189,11 +1191,46 @@ export function apply(ctx, configIn) {
   if (typeof timer?.unref === 'function') timer.unref()
   ctx?.on?.('dispose', () => clearInterval(timer))
 
+  function consoleSnapshot(forPrompt = false) {
+    let environment = null
+    let schedule = null
+    try {
+      environment = globalThis.__angelWorldSnapshot?.(targetSessionId) ?? null
+    } catch (error) {
+      logger.warn?.('[dsh-longing] 读取虚拟环境失败：' + String(error))
+    }
+    try {
+      schedule = globalThis.__dshDailyScheduleSnapshot?.(targetSessionId, { forPrompt }) ?? null
+    } catch (error) {
+      logger.warn?.('[dsh-longing] 读取日程失败：' + String(error))
+    }
+    const task = statusText(state.currentTask)
+    const status = resolveConsoleStatus({ environment, schedule, taskOverride: task, legacyScene: state.scene })
+    return { environment, schedule, status, task }
+  }
+
+  const consoleStatus = (id) => id && id === targetSessionId ? consoleSnapshot(true).status : null
+  if (targetSessionId) {
+    globalThis.__dshLongingConsoleStatus = consoleStatus
+    ctx?.on?.('dispose', () => {
+      if (globalThis.__dshLongingConsoleStatus === consoleStatus) delete globalThis.__dshLongingConsoleStatus
+    })
+  }
+
+  function updateCurrentTask(task) {
+    if (typeof task !== 'string' || Array.from(task).length > 80 || /[\r\n]/u.test(task)) {
+      throw new Error('任务须为 80 字以内的单行文字')
+    }
+    const next = { ...state, currentTask: statusText(task), updatedAt: Date.now() }
+    if (!writeJson(stateFile, snapState(next), logger, 0)) throw new Error('任务保存失败')
+    state = next
+  }
+
   // ── 面板 HTTP 路由（由 DSH 的 webServer 提供，不再依赖 Python）──
   const registerWeb = (web) => {
     const send = (res, code, body, type = 'application/json; charset=utf-8') => {
       const data = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8')
-      res.writeHead(code, { 'content-type': type, 'content-length': data.length })
+      res.writeHead(code, { 'content-type': type, 'content-length': data.length, 'cache-control': 'no-store' })
       res.end(data)
     }
     const json = (res, obj) => send(res, 200, JSON.stringify(obj))
@@ -1231,7 +1268,7 @@ export function apply(ctx, configIn) {
     const here = dirname(fileURLToPath(import.meta.url))
     const panelDir = join(here, '..', 'panel')
 
-    web.register({
+    return web.register({
       kind: 'prefix',
       path: '/dsh-longing',
       handler: async (req, res) => {
@@ -1249,6 +1286,32 @@ export function apply(ctx, configIn) {
         if (url.startsWith('/dsh-longing/api/')) {
           const tok = String(req.headers['x-desire-token'] ?? '')
           if (!panelToken || !safeEqual(tok, panelToken)) return send(res, 401, 'unauthorized')
+        }
+        if (url === '/dsh-longing/api/status' && req.method === 'GET') {
+          return send(res, 200, consoleSnapshot().status.short, 'text/plain; charset=utf-8')
+        }
+        if (url === '/dsh-longing/api/life' && req.method === 'POST') {
+          const input = await body(req)
+          if (input?.action === 'task') {
+            try {
+              updateCurrentTask(input.task)
+            } catch (error) {
+              return send(res, 400, JSON.stringify({ error: error.message }))
+            }
+          } else if (['move', 'wear'].includes(input?.action) && typeof input.target === 'string') {
+            try {
+              const result = globalThis.__angelWorldChange?.(targetSessionId, { action: input.action, target: input.target })
+              if (!result) return send(res, 409, JSON.stringify({ error: '虚拟环境未绑定或不支持面板操作' }))
+            } catch (error) {
+              return send(res, 400, JSON.stringify({ error: error.message }))
+            }
+          } else {
+            return send(res, 400, JSON.stringify({ error: '无效的总控台操作' }))
+          }
+          return json(res, consoleSnapshot())
+        }
+        if (url === '/dsh-longing/api/life' && req.method === 'GET') {
+          return json(res, { ...consoleSnapshot(), profile: { name: String(settings().personaName || 'Agent') } })
         }
         if (url.startsWith('/dsh-longing/api/proactive')) {
           // 面板要能看见「为什么不能主动」，不然那栏数值改完像没反应一样。
@@ -1472,7 +1535,26 @@ export function apply(ctx, configIn) {
     }
     logger.info?.('[dsh-longing] webServer 不可用，面板路由未注册（状态与工具仍可用）')
   }
-  tryRegisterWeb()
+  if (ctx?.inject) {
+    ctx.inject(['webServer'], scoped => scoped.effect(() => registerWeb(scoped.webServer), 'dsh-longing.panel'))
+    if (targetSessionId) {
+      ctx.inject(['systemPrompt'], scoped => scoped.effect(() => scoped.systemPrompt.context({
+        name: 'dsh-longing:life',
+        order: 10320,
+        interpolate: false,
+        text: ({ agent }) => {
+          const session = agent?.session
+          const id = session?.header?.id ?? session?.id
+          if (id !== targetSessionId || session?.header?.origin === 'subagent' || session?.header?.delegationDepth) return ''
+          const { status } = consoleSnapshot(true)
+          if (!status.location && !status.outfit && !status.task) return ''
+          return '当前角色状态（以此为准）：' + JSON.stringify({ 地点: status.location, 服装: status.outfit, 任务: status.task })
+        },
+      }), 'dsh-longing.life-prompt'))
+    }
+  } else {
+    tryRegisterWeb()
+  }
 
   /**
    * 只认「主人私聊」的会话。

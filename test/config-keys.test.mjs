@@ -86,7 +86,7 @@ test('schema 里每个可写键都在 ALLOWED_KEYS 里（防第四次）', async
 
   // 从 config.js 抓 schema 的全部键（含换行写法 `Schema\n  .number()`）
   const schemaKeys = [...cfgSrc.slice(cfgSrc.indexOf('export const ConfigSchema'))
-    .matchAll(/^(\s+)(\w+):\s*Schema[.\n]/gm)].map((m) => m[2])
+    .matchAll(/^(\s+)(\w+):\s*Schema(?:\.|\r?\n)/gm)].map((m) => m[2])
 
   // 状态初始键不进配置接口，也不算可写
   const STATE_INIT = new Set(['lust', 'lewd', 'possess', 'shame', 'resist', 'fatigue', 'affection', 'scene'])
@@ -99,7 +99,9 @@ test('schema 里每个可写键都在 ALLOWED_KEYS 里（防第四次）', async
   }
   const allowed = new Set([...grab('NUM_KEYS'), ...grab('BOOL_KEYS'), ...grab('STR_KEYS')])
 
-  const missing = schemaKeys.filter((k) => !STATE_INIT.has(k) && !allowed.has(k))
+  // 会话绑定在插件加载时确定，由 profile 配置。
+  const PROFILE_ONLY = new Set(['targetSessionId'])
+  const missing = schemaKeys.filter((k) => !STATE_INIT.has(k) && !PROFILE_ONLY.has(k) && !allowed.has(k))
   assert.deepEqual(
     missing, [],
     `这些键在 schema 里声明了但不在 ALLOWED_KEYS 里 —— 面板 POST 会回 200 而值不动：${missing.join(', ')}`,
@@ -110,7 +112,7 @@ test('ALLOWED_KEYS 里没有 schema 已经删掉的死键', async () => {
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   const cfgSrc = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8')
   const schemaKeys = new Set([...cfgSrc.slice(cfgSrc.indexOf('export const ConfigSchema'))
-    .matchAll(/^(\s+)(\w+):\s*Schema[.\n]/gm)].map((m) => m[2]))
+    .matchAll(/^(\s+)(\w+):\s*Schema(?:\.|\r?\n)/gm)].map((m) => m[2]))
   const grab = (name) => {
     const m = src.match(new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`))
     return m ? [...m[1].matchAll(/'([\w]+)'/g)].map((x) => x[1]) : []
