@@ -14,6 +14,20 @@
 
 ---
 
+
+### 可选插件页签
+
+管理终端依据当前 DSH Web 实例已加载的插件显示页签。插件缺失时只提示未安装，Longing 的其他页签可照常使用。
+
+| 页签 | 可管理内容 |
+| --- | --- |
+| [Life Core](https://github.com/Sukabing/loom-life-core) | 感知周期、计划时间、休息与结束休息 |
+| [日程表](https://github.com/Sukabing/loom-daily-schedule) | 今日安排、启用状态、自动生成时间、时区、提示注入和预告条数 |
+| [虚拟公寓](https://github.com/Sukabing/loom-virtual-apartment) | 当前位置、服装、携带物品、移动、换衣、拿取和放下。与 Longing 绑定到同一个 DSH 会话 |
+
+三个插件可独立安装。插件数据由各自插件保存，终端沿用 Longing 面板令牌。
+
+
 ## 一、它跟「提示词里写人设」差在哪
 
 | | 写一段人设 | 暗涌 |

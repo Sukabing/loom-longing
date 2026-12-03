@@ -55,8 +55,10 @@ async function api(route, body) {
   }
   const data = await response.json().catch(() => null)
   if (!response.ok || data?.error || data?.ok === false || data === null) {
-    throw new Error(data?.hint || data?.error || (response.status === 401
+    const error = new Error(data?.hint || data?.error || (response.status === 401
       ? '令牌无效，请检查面板令牌文件。' : 'Longing 返回 HTTP ' + response.status))
+    error.status = response.status
+    throw error
   }
   return data
 }
@@ -71,9 +73,20 @@ if (statusOnly) {
   process.exit()
 }
 
-const tabs = ['总览', '情绪', '历史', '日记', '个人与设置']
-const routes = ['life', 'state', 'history', 'diary?days=30', 'config']
-const [LIFE, MOOD, HISTORY, DIARY, SETTINGS] = routes.keys()
+const tabs = ['总览', '情绪', '历史', '日记', '个人与设置', 'Life Core', '日程表', '虚拟公寓']
+const routes = ['life', 'state', 'history', 'diary?days=30', 'config', 'plugins/life-core', 'plugins/daily-schedule', 'plugins/apartment']
+const [LIFE, MOOD, HISTORY, DIARY, SETTINGS, LIFE_CORE, SCHEDULE, APARTMENT] = routes.keys()
+const pluginKey = (index) => routes[index].split('/')[1]
+let installed = null
+const visibleTabs = () => tabs.map((_, index) => index).filter(index =>
+  index < LIFE_CORE || installed?.[pluginKey(index)] === true)
+const scheduleSettings = {
+  enabled: { label: '启用日程', type: 'boolean' },
+  generateAt: { label: '自动生成时间', type: 'text', maxLength: 5, help: '24 小时制 HH:MM。' },
+  timeZone: { label: '时区', type: 'text', maxLength: 80, help: '例如 Asia/Shanghai。留空时使用宿主时区。' },
+  injectEnabled: { label: '注入日程提示', type: 'boolean' },
+  upcoming: { label: '预告条数', min: 0, max: 8, step: 1, integer: true },
+}
 const historyFields = [['l', 'lust'], ['d', 'lewd'], ['p', 'possess'], ['a', 'affection']]
 const ranges = [12, 48, 144, 288]
 const settings = {
@@ -138,14 +151,33 @@ function options() {
   const { data } = current()
   if (!data) return []
   if (tab === LIFE) {
-    const world = data.environment
+    return [{ key: 'task', title: '当前任务' }]
+  }
+  if (tab === LIFE_CORE) {
     return [
-      { key: 'task', title: '当前任务' },
-      ...(data.status?.taskOverride ? [{ key: 'follow', title: '跟随日程' }] : []),
-      { key: 'schedule', title: '今日日程' },
-      ...(world?.exits ?? []).map(room => ({ key: 'move', title: '移动到 ' + room.name, target: room.id })),
-      ...(world?.outfits ?? []).filter(outfit => outfit.id !== world.outfit?.id)
+      { key: 'cycle', title: '调整感知周期' },
+      ...(data.sessionId ? [{ key: 'sleep', title: '安排休息' }] : []),
+      ...(data.sleep ? [{ key: 'wake', title: '结束休息' }] : []),
+    ]
+  }
+  if (tab === SCHEDULE) {
+    return [
+      { key: 'today', title: '今日安排' },
+      ...Object.entries(scheduleSettings).map(([key, field]) => ({ key, title: field.label })),
+    ]
+  }
+  if (tab === APARTMENT) {
+    const world = data.world
+    if (!world) return []
+    const items = world.items ?? []
+    return [
+      ...(world.exits ?? []).map(room => ({ key: 'move', title: '移动到 ' + room.name, target: room.id })),
+      ...(world.outfits ?? []).filter(outfit => outfit.id !== world.outfit?.id)
         .map(outfit => ({ key: 'wear', title: '换上 ' + outfit.name, target: outfit.id })),
+      ...items.filter(item => item.location === world.room?.id)
+        .map(item => ({ key: 'take', title: '拿取 ' + item.name, target: item.id })),
+      ...items.filter(item => item.location === 'carried')
+        .map(item => ({ key: 'drop', title: '放下 ' + item.name, target: item.id })),
     ]
   }
   if (tab === MOOD) {
@@ -187,19 +219,44 @@ function detail(item, width, bodyHeight) {
       status.short,
       '地点 ' + (status.location || '未知'),
       '穿着 ' + (status.outfit || '未知'),
-      (status.taskOverride ? '手动任务 ' : '日程任务 ') + (status.task || '暂无'),
+      (status.taskOverride ? '手动任务 ' : '当前任务 ') + (status.task || '暂无'),
     ]
-    if (item?.key === 'schedule') {
-      const schedule = data.schedule
-      lines.push('', schedule ? schedule.date + ' · ' + schedule.timeZone : '日程未启用',
-        ...(schedule?.items ?? []).map(entry => [
-          entry.start === schedule.current?.start ? '▶' : ' ',
-          entry.start + '–' + entry.end, entry.activity, entry.location || entry.scene,
-        ].filter(Boolean).join(' ')))
-    } else if (item) {
-      lines.push('', 'Enter ' + (item.key === 'task' ? '编辑任务' : item.title))
-    }
+    if (item) lines.push('', 'Enter 编辑任务')
     return lines.join('\n')
+  }
+  if (tab === LIFE_CORE) {
+    return [
+      '感知周期 ' + data.cycleMinutes + ' 分钟',
+      '上次唤醒 ' + time(Date.parse(data.lastWakeAt)),
+      '下次单独安排 ' + time(Date.parse(data.nextScheduledAt)),
+      data.sleep ? '休息至 ' + time(Date.parse(data.sleep.until)) : '暂无睡眠计划',
+      data.sleep?.reason ?? '',
+      data.sessionId ? '' : '尚未绑定主会话',
+    ].filter(Boolean).join('\n')
+  }
+  if (tab === SCHEDULE) {
+    if (item?.key === 'today') {
+      const today = data.today
+      if (!today) return data.enabled ? '暂无今日安排' : '日程已关闭'
+      return [today.date + ' · ' + today.timeZone, ...(today.items ?? []).map(entry => [
+        entry.start === today.current?.start ? '▶' : ' ',
+        entry.start + '–' + entry.end, entry.activity, entry.location || entry.scene,
+      ].filter(Boolean).join(' '))].join('\n')
+    }
+    const field = scheduleSettings[item?.key]
+    if (!field) return ''
+    const value = data[item.key]
+    return [field.label, field.type === 'boolean' ? (value ? '开' : '关') : String(value || (item.key === 'timeZone' ? '宿主时区' : value)),
+      field.help, 'Enter 编辑'].filter(Boolean).join('\n')
+  }
+  if (tab === APARTMENT) {
+    if (!data.bound) return '虚拟公寓已安装。请将它和 Longing 绑定到同一个会话。'
+    return [
+      '房间 ' + data.world.room.name,
+      '服装 ' + data.world.outfit.name,
+      '携带 ' + ((data.world.items ?? []).filter(item => item.location === 'carried').map(item => item.name).join('、') || '无'),
+      item?.title,
+    ].filter(Boolean).join('\n')
   }
   if (tab === MOOD) {
     const heading = [`档位 ${data.urge ?? '—'} · ${data.mode ?? '—'}`,
@@ -248,7 +305,8 @@ function render() {
   if (stopped) return
   const width = columns()
   const { cursor, detailOnly, detailTop } = current()
-  const tabsLine = tabs.map((name, i) => i === tab ? `[${name}]` : name).join('  ')
+  const tabsLine = visibleTabs().map(i => i === tab ? `[${tabs[i]}]` : tabs[i]).join('  ')
+  const missing = installed ? tabs.filter((_, i) => i >= LIFE_CORE && !installed[pluginKey(i)]) : []
   const footer = editor
     ? [
       editor.field.type === 'boolean' ? '空格 / ←→ 切换'
@@ -264,7 +322,10 @@ function render() {
     ].join(wide() ? '  ' : '\n')
   const header = wrap((views[LIFE].data?.profile?.name || 'Longing') + ' · 个人总控台  ' + tabsLine, width)
   const footerLines = wrap(footer, width)
-  const status = notice ? wrap(notice, width).slice(0, 2) : []
+  const status = [
+    ...(missing.length ? wrap('未安装插件 · ' + missing.join('、'), width).slice(0, 2) : []),
+    ...(notice ? wrap(notice, width).slice(0, 2) : []),
+  ]
   const height = Math.max(1, rows() - header.length - footerLines.length - status.length - 3)
   let body
   if (editor) {
@@ -297,6 +358,27 @@ function render() {
     .slice(0, rows()).join('\n'))
 }
 
+async function refreshView() {
+  try {
+    installed = await api('plugins')
+  } catch (error) {
+    if (error.status !== 404) throw error
+    installed = {}
+  }
+  if (!visibleTabs().includes(tab)) tab = LIFE
+  const response = await api(routes[tab])
+  if (tab < LIFE_CORE) {
+    current().data = response
+  } else if (response.installed) {
+    current().data = response.data
+  } else {
+    views[tab].data = null
+    installed[pluginKey(tab)] = false
+    tab = LIFE
+    current().data = await api(routes[LIFE])
+  }
+}
+
 async function refresh({ action, quiet = false } = {}) {
   if (busy || stopped) return
   busy = true
@@ -304,7 +386,7 @@ async function refresh({ action, quiet = false } = {}) {
   render()
   try {
     if (action) await action()
-    current().data = await api(routes[tab])
+    await refreshView()
     current().cursor = clamp(current().cursor, 0, Math.max(0, options().length - 1))
     if (!quiet) notice = action ? '已保存' : ''
   } catch (error) {
@@ -336,16 +418,40 @@ function activate() {
   const item = options()[current().cursor]
   if (!item) return
   if (tab === LIFE) {
-    if (item.key === 'schedule') {
-      current().detailOnly = !current().detailOnly
-      current().detailTop = 0
-    } else if (item.key === 'task') {
-      openEditor({ type: 'text', maxLength: 80 }, current().data.task ?? '',
-        (task) => api('life', { action: 'task', task }), '当前任务', '清空后将跟随日程。')
-    } else if (item.key === 'follow') {
-      openEditor({ type: 'confirm' }, '', () => api('life', { action: 'task', task: '' }), '跟随日程')
+    openEditor({ type: 'text', maxLength: 80 }, current().data.task ?? '',
+      (task) => api('life', { action: 'task', task }), '当前任务', '清空后恢复自动任务。')
+    return
+  }
+  if (tab >= LIFE_CORE) {
+    const route = routes[tab]
+    const send = async (input) => {
+      const result = await api(route, input)
+      if (!result.installed) {
+        await refreshView()
+        throw new Error('插件已卸载')
+      }
+    }
+    if (tab === LIFE_CORE) {
+      if (item.key === 'wake') {
+        openEditor({ type: 'confirm' }, '', () => send({ action: 'wake' }), item.title)
+      } else {
+        const cycle = item.key === 'cycle'
+        openEditor({ min: cycle ? 5 : 1, max: cycle ? 1440 : 10080, step: 5, integer: true },
+          String(cycle ? current().data.cycleMinutes : 60),
+          (minutes) => send({ action: item.key, minutes }), item.title, '单位是分钟。')
+      }
+    } else if (tab === SCHEDULE) {
+      if (item.key === 'today') {
+        current().detailOnly = !current().detailOnly
+        current().detailTop = 0
+      } else {
+        const field = scheduleSettings[item.key]
+        const value = current().data[item.key]
+        openEditor(field, field.type === 'boolean' ? value : String(value ?? ''),
+          (next) => send({ action: 'configure', key: item.key, value: next }))
+      }
     } else {
-      openEditor({ type: 'confirm' }, '', () => api('life', { action: item.key, target: item.target }), item.title)
+      openEditor({ type: 'confirm' }, '', () => send({ action: item.key, target: item.target }), item.title)
     }
     return
   }
@@ -413,7 +519,7 @@ async function saveEditor() {
     if (editor === draft) editor = null
     notice = '已保存'
     try {
-      current().data = await api(routes[tab])
+      await refreshView()
     } catch (error) {
       notice = '已保存，刷新失败 · ' + error.message
     }
@@ -479,7 +585,8 @@ input.on('keypress', (char, key = {}) => {
   }
   const view = current()
   if (key.name === 'tab') {
-    tab = (tab + (key.shift ? tabs.length - 1 : 1)) % tabs.length
+    const visible = visibleTabs()
+    tab = visible[(visible.indexOf(tab) + (key.shift ? visible.length - 1 : 1)) % visible.length]
     notice = ''
     void refresh()
   } else if (key.name === 'return') activate()
@@ -509,6 +616,6 @@ input.on('keypress', (char, key = {}) => {
 })
 input.resume()
 setInterval(() => {
-  if ((tab === LIFE || tab === MOOD) && !editor) void refresh({ quiet: true })
+  if ((tab === LIFE || tab === MOOD || tab >= LIFE_CORE) && !editor) void refresh({ quiet: true })
 }, 5000)
 await refresh()

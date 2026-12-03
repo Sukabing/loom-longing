@@ -1,3 +1,4 @@
+import { installedConsolePlugins, manageConsolePlugin } from './console-plugins.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -1289,6 +1290,21 @@ export function apply(ctx, configIn) {
         }
         if (url === '/dsh-longing/api/status' && req.method === 'GET') {
           return send(res, 200, consoleSnapshot().status.short, 'text/plain; charset=utf-8')
+        }
+        if (url === '/dsh-longing/api/plugins' && req.method === 'GET') {
+          return json(res, installedConsolePlugins())
+        }
+        if (url.startsWith('/dsh-longing/api/plugins/') && ['GET', 'POST'].includes(req.method)) {
+          const key = url.slice('/dsh-longing/api/plugins/'.length)
+          try {
+            const input = req.method === 'POST' ? await body(req) : undefined
+            if (req.method === 'POST' && (!input || typeof input !== 'object' || Array.isArray(input))) {
+              return send(res, 400, JSON.stringify({ error: '无效的插件参数' }))
+            }
+            return json(res, await manageConsolePlugin(key, targetSessionId, input))
+          } catch (error) {
+            return send(res, 400, JSON.stringify({ error: error.message }))
+          }
         }
         if (url === '/dsh-longing/api/life' && req.method === 'POST') {
           const input = await body(req)
