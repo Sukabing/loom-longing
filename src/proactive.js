@@ -81,7 +81,7 @@ function readLog(state) {
  *   daily      今天的额度用完了
  *   ok         可以
  */
-export function proactiveGate({ cfg = {}, state = {}, now = Date.now() } = {}) {
+export function proactiveGate({ cfg = {}, state = {}, now = Date.now(), conversation = false } = {}) {
   const log = readLog(state)
   const lastInitiateAt = log.length ? log[log.length - 1] : num(state?.lastInitiateAt, 0)
   const lastContactAt = num(state?.lastContactAt, 0)
@@ -131,7 +131,7 @@ export function proactiveGate({ cfg = {}, state = {}, now = Date.now() } = {}) {
   }
 
   const idle = Math.max(1, Math.round(num(cfg?.idleTriggerMin, 15)))
-  if (coldMin < idle) return deny('cold', silenceFrom + idle * MINUTE)
+  if (!conversation && coldMin < idle) return deny('cold', silenceFrom + idle * MINUTE)
 
   // 地板：性欲低于这个值她根本不会主动（不是「不想说」，是「没那个心思」）
   // 2026-11-06：手里有东西的时候不看这道门 —— 她翻到点什么想给他看，
@@ -140,7 +140,7 @@ export function proactiveGate({ cfg = {}, state = {}, now = Date.now() } = {}) {
   const topic = state?.pendingTopic && typeof state.pendingTopic === 'object' ? state.pendingTopic : null
   const topicFresh = topic && now - num(topic.at, 0) < 6 * HOUR
   const floor = num(cfg?.initiateThreshold, 45)
-  if (lust < floor && !topicFresh) return deny('lowlust')
+  if (!conversation && lust < floor && !topicFresh) return deny('lowlust')
 
   // 发情档位允许更密：urgeRepeatMin 顶掉 cooldownMin。
   // proactiveCooldownMin = 0 表示「跟 cooldownMin 走」——不能直接把它当 0 分钟用，
@@ -163,7 +163,7 @@ export function proactiveGate({ cfg = {}, state = {}, now = Date.now() } = {}) {
     return deny('daily', tomorrow)
   }
 
-  return { ...out, allowed: true, reason: 'ok', via: topicFresh ? 'curio' : 'lust', topic: topicFresh ? topic : null }
+  return { ...out, allowed: true, reason: 'ok', via: conversation ? 'conversation' : topicFresh ? 'curio' : 'lust', topic: topicFresh ? topic : null }
 }
 
 /** 真的说出口之后记一笔（通道插件在投递成功后调）。返回要并回 state 的字段。 */

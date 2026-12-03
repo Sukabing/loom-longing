@@ -1840,7 +1840,7 @@ export function apply(ctx, configIn) {
    * 主动开口的问与答：通道插件发消息之前问一句「现在能主动吗」，
    * 说出口之后回报一笔。判定全在 proactive.js，通道那边不许再自己算。
    */
-  globalThis.__dshLongingProactive = () => proactiveGate({ cfg: settings(), state })
+  globalThis.__dshLongingProactive = (_sessionId, { conversation = false } = {}) => proactiveGate({ cfg: settings(), state, conversation })
   /**
    * 安全词：通道插件认消息时用这个，不然面板里改「安全词」谁都不认。
    * 以前这个键在 longing 里没有读取点、dsh-qq 那边是硬编码正则。
@@ -1863,7 +1863,7 @@ export function apply(ctx, configIn) {
     state.updatedAt = Date.now()
     writeJson(stateFile, snapState(), logger)
     refreshBlock()
-    return proactiveGate({ cfg: settings(), state })
+    return proactiveGate({ cfg: settings(), state, conversation })
   }
   /** 心情日记：只读。通道插件想让她「提一句昨天」可以拿，但别主动刷屏。 */
   globalThis.__dshLongingDiary = (days = 3) => recentDiary(diary, days)
