@@ -99,7 +99,8 @@ test('schema 里每个可写键都在 ALLOWED_KEYS 里（防第四次）', async
   }
   const allowed = new Set([...grab('NUM_KEYS'), ...grab('BOOL_KEYS'), ...grab('STR_KEYS')])
 
-  const missing = schemaKeys.filter((k) => !STATE_INIT.has(k) && !allowed.has(k))
+  const HOST_ONLY = new Set(['targetSessionId'])
+  const missing = schemaKeys.filter((k) => !STATE_INIT.has(k) && !HOST_ONLY.has(k) && !allowed.has(k))
   assert.deepEqual(
     missing, [],
     `这些键在 schema 里声明了但不在 ALLOWED_KEYS 里 —— 面板 POST 会回 200 而值不动：${missing.join(', ')}`,

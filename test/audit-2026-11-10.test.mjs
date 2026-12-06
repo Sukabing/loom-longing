@@ -88,7 +88,7 @@ test('F01：A 写失败、B 写成功、A 重试 —— 结果必须是 B', () =
 
 // ── F05：配额按「写了几次」算，不是按 thoughts 长度 ──
 test('F05：一天一篇的重写不会让日配额失效', () => {
-  const now = Date.now()
+  const now = new Date(2026, 10, 10, 12).getTime()
   const cfg = { diaryAutoWrite: true, diaryPerDay: 3, diaryMinGapMin: 0, diaryMinEvents: 0 }
   let diary = { days: {} }
   let wrote = 0

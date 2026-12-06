@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>__PERSONA__欲望面板</title>
+<title>__PERSONA__个人总控台</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -38,6 +38,13 @@
   button { background:linear-gradient(180deg,#3f7dff,#2b5fd9); color:#fff; border:0; padding:9px 15px; border-radius:10px; cursor:pointer; font-size:14px; }
   button.ghost { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.14); }
   button.danger { background:linear-gradient(180deg,#ff5d6c,#c9303f); }
+  #lifeWorldControls[hidden] { display:none; }
+  .console-nav { margin-bottom:14px; }
+  .console-nav a { color:#cfe0ff; padding:5px 0; }
+  .console-status { font-size:clamp(22px, 5vw, 36px); display:block; overflow-wrap:anywhere; }
+  .console-module + .console-module { border-top:1px solid rgba(130,170,255,.16); margin-top:18px; padding-top:18px; }
+  .console-module h3 { margin:0 0 8px; }
+  .console-module select { max-width:100%; padding:8px; border-radius:8px; }
   .muted { color:#8ea3c8; font-size:12px; line-height:1.7; }
   .pill { display:inline-block; padding:3px 10px; border-radius:999px; background:rgba(90,150,255,.18); border:1px solid rgba(120,170,255,.35); font-size:12px; }
   .ok { color:#7ee2a8; } .warn { color:#ffb3b3; }
@@ -52,9 +59,10 @@
     <div class="time" id="clockTime">--:--</div>
     <div class="date" id="clockDate"></div>
   </div>
-  <h1>__PERSONA__欲望面板</h1>
+  <h1>__PERSONA__个人总控台</h1>
   <div class="sub">由插件自带，改完立即生效。 <span id="mode" class="pill">加载中…</span> <span id="paused" class="pill" style="display:none">已暂停</span> <span id="aftercare" class="pill" style="display:none;background:rgba(255,140,180,.2);border-color:rgba(255,140,180,.45)">余韵中</span> <button id="debugToggle" class="ghost" style="margin-left:14px;padding:3px 12px;font-size:12px">调试模式：关</button> <span id="debugHint" class="muted"></span></div>
 
+  <p id="requestError" class="muted warn" role="alert" hidden></p>
   <div class="content">
   <div class="card" id="authCard">
     <h2>面板令牌</h2>
@@ -67,8 +75,72 @@
     <p class="muted">令牌只存在本机。这一版起改成「只记住到关掉标签页」——同一个标签页里刷新不用重贴，关掉浏览器才需要。</p>
   </div>
 
-  <div class="card">
-    <h2>当前状态</h2>
+  <section class="card" id="lifeView" hidden>
+    <nav class="bar console-nav" aria-label="总控台模块">
+      <a href="#lifeOverview">工作状态</a>
+      <a href="#lifeScheduleModule">日程</a>
+      <a href="#lifeWorldModule">位置与穿着</a>
+      <a href="#emotionModule">情绪</a>
+      <a href="#profileModule">个人信息</a>
+    </nav>
+    <section class="console-module" id="lifeOverview">
+      <div class="row">
+        <h2>当前状态</h2>
+        <button id="lifeRefresh" class="ghost">刷新</button>
+      </div>
+      <output id="lifeShort" class="console-status" aria-live="polite"></output>
+      <p id="lifeTaskStatus" class="muted"></p>
+      <form id="lifeTaskForm" class="bar">
+        <label for="lifeTask">当前任务</label>
+        <input type="text" id="lifeTask" maxlength="80" />
+        <button type="submit">保存任务</button>
+        <button type="button" id="lifeTaskClear" class="ghost">跟随日程</button>
+      </form>
+    </section>
+    <section class="console-module" id="lifeScheduleModule">
+      <h3>今日日程</h3>
+      <p id="lifeSchedule" class="muted"></p>
+      <ul id="lifeAgenda"></ul>
+    </section>
+    <section class="console-module" id="lifeWorldModule">
+      <h3>位置与穿着</h3>
+      <p id="lifeWorld" class="muted"></p>
+      <div class="bar" id="lifeWorldControls" hidden>
+        <label for="lifeRoom">移动到</label>
+        <select id="lifeRoom"></select>
+        <button type="button" id="lifeMove" class="ghost">移动</button>
+        <label for="lifeOutfit">换装</label>
+        <select id="lifeOutfit"></select>
+        <button type="button" id="lifeWear" class="ghost">换衣</button>
+      </div>
+      <ul id="lifeItems"></ul>
+    </section>
+    <section class="console-module">
+    <h3>持续互动与亲密场景</h3>
+    <p id="lifeScene" class="muted"></p>
+    <p id="lifeFatigue" class="muted"></p>
+    <div class="row"><span>高潮进度</span><span id="lifeClimaxValue" class="val">—</span></div>
+    <progress id="lifeClimax" max="100" value="0" style="width:100%"></progress>
+    <div class="row"><label for="sceneInviteThreshold">主动亲密邀请门槛</label><span id="lifeInviteValue" class="val">60</span></div>
+    <input id="sceneInviteThreshold" type="range" min="0" max="100" value="60" />
+    <div class="row"><label for="sceneClimaxThreshold">高潮阈值</label><span id="lifeThresholdValue" class="val">70</span></div>
+    <input id="sceneClimaxThreshold" type="range" min="10" max="100" value="70" />
+    <div class="row"><label for="sceneClimaxSpeed">进度增长倍率</label><span id="lifeSpeedValue" class="val">1×</span></div>
+    <input id="sceneClimaxSpeed" type="range" min="0.25" max="3" step="0.25" value="1" />
+    <div class="row"><label for="sceneClimaxLustDrop">高潮后性欲基础下降比例</label><span id="lifeDropValue" class="val">30%</span></div>
+    <input id="sceneClimaxLustDrop" type="range" min="0" max="100" step="1" value="30" />
+    <p id="lifeLastDrop" class="muted"></p>
+    <label for="sceneClimaxCount">手动次数上限</label>
+    <input id="sceneClimaxCount" type="number" min="1" max="3" step="1" value="1" />
+    <label><input id="sceneClimaxAutoCount" type="checkbox" /> 按近一小时平均性欲决定次数</label>
+    <p class="muted">自动模式按确认场景时的均值决定。低于 45 为 1 次，45 至低于 65 为 2 次，65 起为 3 次。</p>
+    <div class="bar"><button id="saveLifeThreshold" class="ghost">保存场景设置</button><span id="lifeThresholdMsg" class="muted"></span></div>
+    <p class="muted">在安格尔的 Web 会话用 /scene list 查看场景，用 /scene pause 或 /scene exit 暂停或结束。</p>
+    </section>
+  </section>
+
+  <div class="card" id="emotionModule">
+    <h2>情绪与感受</h2>
     <div class="row"><div class="label">性欲 lust <span class="muted">想要</span></div><div class="val" id="v-lust">–</div></div>
     <input type="range" id="lust" min="0" max="100" step="1" />
     <div class="caphint" id="cap-lust"></div>
@@ -90,7 +162,7 @@
     <div class="row"><div class="label">好感度 affection</div><div class="val" id="v-affection">–</div></div>
     <input type="range" id="affection" min="0" max="100" step="1" />
     <div class="caphint" id="cap-affection"></div>
-    <div class="row"><div class="label">当前场景</div><input type="text" id="scene" placeholder="卧室 / 办公室 / 被窝" style="max-width:220px" /></div>
+    <div class="row"><div class="label">备用地点</div><input type="text" id="scene" placeholder="卧室 / 办公室 / 被窝" style="max-width:220px" /></div>
     <div class="bar" style="margin-top:14px">
       <button id="save">保存状态</button>
       <button class="ghost" data-preset="calm">平静</button>
@@ -118,7 +190,7 @@
       <button id="diaryReflect" class="ghost" title="让她用今天的事和此刻的状态自己写一条">让她现在写一篇</button>
       <span id="diaryMsg" class="muted"></span>
     </div>
-    <p class="muted">事件会自动归到「高兴 / 难受」；「心里想的」由她自己写（v1.14.0 起：到点自动写，也可以点上面的按钮让她现在写）。
+    <p class="muted">事件会自动归到「高兴 / 难受」；「心里想的」可以由你手动记下，也可以点「让她现在写一篇」。自动写需要另外开启。
       只写不推，想看才看。</p>
   </div>
 
@@ -258,7 +330,9 @@
   </div>
 
   <div class="card">
-    <h2>生图后端（ComfyUI）</h2>
+    <h2>生图后端</h2>
+    <label class="field"><span>MCP 服务器名（留空使用 ComfyUI）</span><input type="text" id="mcpImageServer" /></label>
+    <label class="field"><span>MCP 生图工具全名（可留空）</span><input type="text" id="mcpImageTool" /></label>
     <div class="row"><div class="label">状态</div><div class="val" id="comfyState" style="font-size:14px">检测中…</div></div>
     <div class="grid">
       <label class="field"><span>地址</span><input type="text" id="comfyBaseUrl" placeholder="http://127.0.0.1:8188" /></label>
@@ -274,10 +348,13 @@
     <p class="muted">后端没开时不影响聊天：她会说「图床没开」，不会反复重试。</p>
   </div>
 
-  <div class="card">
-    <h2>人设补丁</h2>
+  <div class="card" id="profileModule">
+    <h2>个人信息</h2>
+    <label class="field"><span>名字</span><input type="text" id="personaName" /></label>
+    <label for="personaNote">人设补充</label>
     <textarea id="personaNote" placeholder="例：只在私聊里主动；被拒绝会闹脾气；不喜欢被叫别的称呼。"></textarea>
-    <p class="muted">写在这里的话会跟欲望状态一起注入到提示词里，留空则不注入。</p>
+    <p class="muted">人设补充会注入到提示词。</p>
+    <div class="bar"><button type="button" id="saveProfile">保存个人信息</button><span id="profileMsg" class="muted" role="status"></span></div>
   </div>
 
   <div class="card">
@@ -348,7 +425,7 @@ $('copyPath').onclick = async () => {
     msg.className = 'muted warn'
   }
 }
-function needToken(){ $('authCard').style.display = ''; $('authMsg').textContent='需要令牌才能读写'; }
+function needToken(message){ $('authCard').style.display = ''; $('authMsg').textContent = message; }
 const NAMES = ['lust','lewd','possess','shame','resist','fatigue','affection']
 let state = { lust:30, lewd:35, possess:55 }
 let dirty = false // 动过滑块还没保存：别让轮询把值刷回去
@@ -623,8 +700,41 @@ async function loadDiary(){
   } catch {}
 }
 
-async function jget(p){ return (await fetch(p,{cache:'no-store',headers:{'x-desire-token':TOKEN}})).json() }
-async function jpost(p,b){ const r=await fetch(p,{method:'POST',headers:{'content-type':'application/json','x-desire-token':TOKEN},body:JSON.stringify(b||{})}); return r.ok?r.json():null }
+async function readResponse(response) {
+  const type = response.headers.get('content-type') || ''
+  const data = type.includes('application/json') ? await response.json() : null
+  if (response.ok && data !== null) return data
+  const status = `HTTP ${response.status}`
+  if (response.status === 401) throw new Error(`面板令牌无效或未填写（${status}）`)
+  if (type.includes('text/html')) throw new Error(`入口返回了网页，请检查当前地址的登录或设备配对状态（${status}）`)
+  if (response.status === 403 && !data) throw new Error(`访问被拒绝，请检查当前地址和代理是否保留了 Host（${status}）`)
+  const detail = data?.hint || data?.error
+  const keys = data?.keys?.length ? `（${data.keys.join('、')}）` : ''
+  throw new Error(detail ? `${detail}${keys}（${status}）` : `请求失败（${status}）`)
+}
+
+async function jget(p) {
+  return readResponse(await fetch(p, { cache: 'no-store', headers: { 'x-desire-token': TOKEN } }))
+}
+
+async function jpost(p, b) {
+  const error = $('requestError')
+  try {
+    const response = await fetch(p, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-desire-token': TOKEN },
+      body: JSON.stringify(b || {}),
+    })
+    const data = await readResponse(response)
+    error.hidden = true
+    return data
+  } catch (e) {
+    error.textContent = `操作失败：${e.message}`
+    error.hidden = false
+    note(error.textContent, 'warn')
+    return null
+  }
+}
 
 async function loadState(){ state = await jget(API+'/state'); renderState() }
 async function loadCfg(){ cfg = await jget(API+'/config'); fillCfg() }
@@ -662,15 +772,14 @@ function fillCfg(){
 }
 
 for (const k of NAMES) $(k).addEventListener('input', ()=>{
-  state[k] = Number($(k).value)
   dirty = true
-  $('v-'+k).textContent = state[k]   // 只更新数字，别把值写回滑块，否则拖拽会粘
+  $('v-'+k).textContent = $(k).value
   note('改动还没保存')
 })
 
 $('save').onclick = async ()=>{
   const body = { scene: $('scene').value }
-  for (const k of NAMES) body[k] = Number(state[k] ?? 0)
+  for (const k of NAMES) body[k] = Number($(k).value)
   const r = await jpost(API+'/state', body)
   if (r) { dirty = false; state = r; renderState(); note('已保存 '+new Date().toLocaleTimeString(),'ok') }
 }
@@ -736,7 +845,7 @@ $('saveCfg').onclick = async ()=>{
       }
       // 空着就别写：Number('') === 0，把「每小时衰减」清空会变成 0，
       // 整条时间曲线当场停摆，症状和 1.0.0 那个 bug 一模一样。
-      if (el.type !== 'checkbox' && String(el.value).trim() === '') continue
+      if (!['mcpImageServer', 'mcpImageTool'].includes(k) && el.type !== 'checkbox' && el.value.trim() === '') continue
       // 2026-11-10（审计 F03）：服务端现在会按 schema 校验，超范围直接 400。
     // 面板这头先按控件自己的 min/max 夹住 —— 手输 999 不该变成一个看不懂的报错。
     if (el.type === 'number') {
@@ -752,8 +861,8 @@ $('saveCfg').onclick = async ()=>{
     const chBoxes = ['qq','bili','web'].map(c=>$('ch-'+c)).filter(Boolean)
     if (chBoxes.length) patch.channels = ['qq','bili','web'].filter(c=>$('ch-'+c)?.checked)
     const r = await jpost(API+'/config', patch)
-    if (r){ cfg=r; fillCfg(); $('msg2').textContent='设置已保存 '+new Date().toLocaleTimeString(); $('msg2').className='muted ok'; loadMeta() }
-    else { $('msg2').textContent='保存失败（看日志）'; $('msg2').className='muted warn' }
+    if (r){ cfg=r; fillCfg(); $('msg2').textContent='设置已保存 '+new Date().toLocaleTimeString(); $('msg2').className='muted ok'; loadMeta(); loadComfy() }
+    else { $('msg2').textContent=$('requestError').textContent; $('msg2').className='muted warn' }
   } catch (e) {
     $('msg2').textContent='保存失败：'+e.message; $('msg2').className='muted warn'
   }
@@ -793,6 +902,13 @@ async function loadComfy(){
   try {
     const c = await jget(API+'/comfy')
     const el = $('comfyState')
+    $('launchComfy').hidden = c.backend === 'mcp'
+    if (c.backend === 'mcp') {
+      el.textContent = c.up ? 'MCP 生图工具已注册' : 'MCP 工具未就绪'
+      el.style.color = c.up ? '#7ee2a8' : '#ffb3b3'
+      $('comfyMsg').textContent = c.tool || c.error
+      return
+    }
     el.textContent = c.known === false ? '未探测' : (c.up ? '在线' : '离线')
     el.style.color = c.known === false ? '#9fb3d9' : (c.up ? '#7ee2a8' : '#ffb3b3')
     $('comfyMsg').textContent = c.known === false ? '探测关掉了：不会自动判断后端，注入里也不提生图' : (c.up ? '' : (c.error || ''))
@@ -806,11 +922,157 @@ $('launchComfy').onclick = async () => {
   setTimeout(loadComfy, 4000)
 }
 
+let lifeTimer
+let lifeThresholdDirty = false
+const sceneSettings = ['sceneInviteThreshold', 'sceneClimaxThreshold', 'sceneClimaxSpeed', 'sceneClimaxLustDrop', 'sceneClimaxCount', 'sceneClimaxAutoCount']
+function updateSceneLabels() {
+  $('lifeInviteValue').textContent = $('sceneInviteThreshold').value
+  $('lifeThresholdValue').textContent = $('sceneClimaxThreshold').value
+  $('lifeDropValue').textContent = $('sceneClimaxLustDrop').value + '%'
+  $('lifeSpeedValue').textContent = $('sceneClimaxSpeed').value + '×'
+  $('sceneClimaxCount').disabled = $('sceneClimaxAutoCount').checked
+}
+for (const key of sceneSettings) $(key).oninput = () => {
+  lifeThresholdDirty = true
+  updateSceneLabels()
+}
+const sceneSettingValues = () => Object.fromEntries(sceneSettings.map(key => [
+  key, $(key).type === 'checkbox' ? $(key).checked : Number($(key).value),
+]))
+$('saveLifeThreshold').onclick = async () => {
+  const values = sceneSettingValues()
+  const saved = await jpost(API + '/config', values)
+  if (!saved) return
+  cfg = saved
+  if (JSON.stringify(sceneSettingValues()) === JSON.stringify(values)) lifeThresholdDirty = false
+  $('lifeThresholdMsg').textContent = '场景设置已保存'
+  void refreshLife()
+}
+let lifeRequest = 0
+let taskEdited = false
+$('lifeTask').oninput = () => { taskEdited = true }
+
+async function changeLife(input) {
+  const form = $('lifeTaskForm')
+  const controls = [...form.querySelectorAll('button,input'), $('lifeMove'), $('lifeWear')]
+  controls.forEach(control => { control.disabled = true })
+  try {
+    const result = await jpost(API + '/life', input)
+    if (!result) return
+    if (input.action === 'task') {
+      taskEdited = false
+      $('lifeTask').value = result.task
+    }
+    await refreshLife()
+  } finally {
+    controls.forEach(control => { control.disabled = false })
+  }
+}
+
+$('lifeTaskForm').onsubmit = (event) => {
+  event.preventDefault()
+  void changeLife({ action: 'task', task: $('lifeTask').value })
+}
+$('lifeTaskClear').onclick = () => changeLife({ action: 'task', task: '' })
+$('lifeMove').onclick = () => changeLife({ action: 'move', target: $('lifeRoom').value })
+$('lifeWear').onclick = () => changeLife({ action: 'wear', target: $('lifeOutfit').value })
+$('saveProfile').onclick = async () => {
+  const saved = await jpost(API + '/config', { personaName: $('personaName').value, personaNote: $('personaNote').value })
+  if (!saved) return
+  cfg = saved
+  const title = [saved.personaName, '个人总控台'].filter(Boolean).join(' · ')
+  document.querySelector('h1').textContent = title
+  document.title = title
+  $('profileMsg').textContent = '已保存'
+}
+
+async function refreshLife() {
+  const request = ++lifeRequest
+  let data
+  try {
+    data = await jget(API + '/life')
+  } catch (error) {
+    if (request === lifeRequest) {
+      $('lifeTaskStatus').textContent = error.message
+      $('lifeView').hidden = false
+    }
+    return
+  }
+  if (request !== lifeRequest) return
+  const fillList = (id, values) => {
+    $(id).replaceChildren(...values.map(value => {
+      const node = document.createElement('li')
+      node.textContent = value
+      return node
+    }))
+  }
+  $('lifeView').hidden = false
+  const status = data.status
+  const world = data.environment
+  $('lifeShort').textContent = status.short
+  $('lifeTaskStatus').textContent = status.task
+    ? `${status.taskOverride ? '手动任务' : '日程任务'} · ${status.task}`
+    : '当前没有任务'
+  if (!taskEdited && document.activeElement !== $('lifeTask')) $('lifeTask').value = data.task
+  const location = status.location || '地点未知'
+  const outfit = status.outfit || '穿着未知'
+  $('lifeWorld').textContent = [location, outfit].join(' · ')
+  $('lifeWorldControls').hidden = !world
+  if (world) {
+    const fillOptions = (id, choices, fallback) => {
+      const field = $(id)
+      const previous = field.value
+      field.replaceChildren(...choices.map(choice => new Option(choice.name, choice.id)))
+      if (choices.some(choice => choice.id === previous)) field.value = previous
+      else if (fallback) field.value = fallback
+    }
+    fillOptions('lifeRoom', world.exits)
+    fillOptions('lifeOutfit', world.outfits, world.outfit.id)
+    $('lifeMove').hidden = !world.exits.length
+  }
+  fillList('lifeItems', world?.items.map(item => {
+    const where = item.location === 'carried' ? '随身携带' : item.location === world.room.id ? '当前房间' : item.location
+    return `${item.name} · ${where}`
+  }) ?? [])
+  const scene = data?.scene
+  const phases = { 'awaiting-user': '等待你的确认', invited: '等待确认', active: '进行中', paused: '已暂停', resuming: '等待再次确认' }
+  $('lifeScene').textContent = scene
+    ? `${scene.name} · ${phases[scene.phase] ?? scene.phase}${scene.progress ? ` · ${scene.progress.seconds} 秒 · ${scene.progress.cuesSent} 次提示` : ''}`
+    : '当前没有互动场景'
+  const progress = scene?.progress
+  $('lifeFatigue').textContent = progress?.fatigue == null ? '' : `疲劳（Longing） ${Math.round(progress.fatigue)}/100`
+  const drop = progress?.climax?.lastDrop
+  $('lifeLastDrop').textContent = drop
+    ? `上次性欲 ${drop.before.toFixed(1)} → ${drop.after.toFixed(1)}（下降 ${drop.ratio.toFixed(1)}%）` : ''
+  $('lifeClimax').value = progress?.climax?.value ?? 0
+  $('lifeClimaxValue').textContent = progress?.climax
+    ? `${progress.climax.value}/100 · 阈值 ${progress.climax.threshold}${progress.climax.recovering ? ' · 恢复中' : progress.climax.reached ? ' · 已达阈值' : ''} · ${progress.climax.completed}/${progress.climax.limit} 次`
+    : '—'
+  if (!lifeThresholdDirty && Number.isFinite(data?.sceneClimaxThreshold)) {
+    for (const key of sceneSettings) {
+      if ($(key).type === 'checkbox') $(key).checked = data[key] === true
+      else $(key).value = data[key]
+    }
+    updateSceneLabels()
+  }
+  const agenda = data.schedule
+  $('lifeSchedule').textContent = agenda
+    ? `${agenda.date} · ${agenda.timeZone}${agenda.items.length ? '' : ' · 今天暂无日程'}`
+    : '日程未启用或暂不可用'
+  fillList('lifeAgenda', (agenda?.items ?? []).map(item => {
+    const active = item.start === agenda.current?.start && item.end === agenda.current?.end
+    return [active ? '当前时段' : '', item.start + '–' + item.end, item.activity, item.location || item.scene].filter(Boolean).join(' · ')
+  }))
+}
+$('lifeRefresh').onclick = () => refreshLife()
 async function boot(){
   try {
     await loadState()
     await loadCfg()
     $('authCard').style.display = 'none'
+    void refreshLife()
+    clearInterval(lifeTimer)
+    lifeTimer = setInterval(refreshLife, 10000)
     buildEventButtons()
     drawCurve()
     loadDiary()
@@ -820,8 +1082,8 @@ async function boot(){
     setInterval(drawCurve, 60000)
     setInterval(loadDiary, 60000)
     setInterval(loadComfy, 30000)
-  } catch {
-    needToken()
+  } catch (e) {
+    needToken(e.message)
   }
 }
 boot()

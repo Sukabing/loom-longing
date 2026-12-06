@@ -180,12 +180,9 @@ statePath（显式配）> DSH_LONGING_DIR 环境变量 > DSH 给的插件家目�
 
 ### 6.4 打开面板
 
-```
-http://127.0.0.1:<DSH端口>/dsh-longing
-```
+在 DSH Web 启动后运行 `loom-longing-tui`。安装包提供该命令，源码也可用 `node bin/loom-longing-tui.js` 启动。
 
-首次打开要粘一次令牌（内容在 `<状态目录>/面板令牌.txt`），存在 `sessionStorage` 里，关掉标签页就没了。
-也可以直接带参数进：`…/dsh-longing?token=<令牌>`。
+如需浏览器面板，在 profile 配置中把 `dsh-longing` 的 `webManagement` 设为 `true`，然后访问 `http://127.0.0.1:<DSH端口>/dsh-longing`，用状态目录中的面板令牌登录。
 
 ### 6.5 装完自检（四条，都能过就算装好了）
 
@@ -318,12 +315,19 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 | `ownerOnly` | true | 只对主人生效（需要通道登记主人会话，见 5.3） |
 | `pauseWord` | "星期八" | 安全词：说出后立刻降回平静（面板可改；配了词之后通道只认它） |
 | `personaNote` | "" | 额外人设补丁，会跟欲望状态一起注入 |
+| `mcpImageServer` | "" | DSH 原生 MCP 客户端的 `serverName`，填入后使用 MCP 生图 |
+| `mcpImageTool` | "" | MCP 生图工具的 DSH 注册全名，留空自动识别常见生图工具名 |
 | `comfyEnabled` | true | 启用生图后端探测 |
 | `comfyBaseUrl` | "http://127.0.0.1:8188" | ComfyUI 地址（只允许本机回环） |
 | `comfyAutoLaunch` | false | 检测不到时自动拉起 ComfyUI |
 | `comfyLaunchScript` | "" | 启动脚本路径（`.ps1/.bat/.cmd/.exe`） |
 | `comfyLaunchAllowDir` | "" | 只允许执行这个目录下的脚本（留空 = 不限制，建议填） |
 | `comfyProbeSec` | 60 | 探测间隔（秒） |
+
+在 DSH profile 中添加 `@deepseek-ai/dsh-mcp-client`，设置 `transport: streamable-http`、`url` 和 `serverName`，再将同一个 `serverName` 填入 Longing 的 `mcpImageServer`。面板会显示已识别的生图工具。服务端使用自定义工具名或提供多个生图工具时，可将面板列出的对应注册全名填入 `mcpImageTool`。清空 `mcpImageServer` 即切回 ComfyUI。
+
+Web 上，已有的 life-core 自我感知轮满足主动画图门槛时会收到 MCP 绘图提示。异步任务使用同一个 `task_id` 取得结果。只有同一轮成功完成并在 Web 回复中展示 MCP 返回的图片，才会增加当天的主动发图计数。
+
 | `migrateFrom` | "" | 旧版状态目录，首次启动搬一次 |
 | `feelEnabled` | false | 让她写内心自述（（心：…）行），下一轮读回给她，心理有连续性。**需要通道插件配合摘行**（docs/FEEL-CHANNEL.md 有参考实现）；没有就保持默认关，否则这行会原样发给对方 |
 | `feelMaxChars` | 60 | 单条内心最多多少字，超了截断不报错 |
@@ -378,6 +382,27 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 
 **只有行为参数会被保存**：点「保存设置」绝不会把当时的状态快照写进配置 —— 否则重启就会把数值
 倒回上一次保存设置那一刻。
+
+#### 终端面板
+默认使用终端面板。浏览器页面默认关闭，终端仍通过 DSH Web 宿主访问 API。
+如需浏览器面板，可在 profile 的 `cordis.patch.yml` 中为 `dsh-longing` 设置 `webManagement: true`。
+
+
+
+启动 DSH Web 后，在交互式终端运行 `loom-longing-tui`。从源码也可以运行 `node bin/loom-longing-tui.js`。
+默认连接 `http://127.0.0.1:3080/dsh-longing`，从状态目录读取面板令牌。
+不同端口可传入第一个参数或设置 `DSH_LONGING_URL`，可用第二个参数指定令牌文件。
+
+- `Tab` / `Shift+Tab` 切换状态、历史、日记和设置；用 ↑↓ 选一项，按 Enter 操作。宽窗口左右分栏，窄窗口上下显示。窄屏下可按 Enter 展开历史或日记，Esc 返回列表。
+- 修改数字时直接输入，或用 ←→ 微调、`+` / `-` 大步调整。布尔设置用空格切换。Enter 保存，Esc 放弃；编辑框会显示允许范围。直接调整状态值前，面板会确认是否开启调试模式。
+- 历史页用 `t` 切换采样范围，←→ 查看采样。日记页按 `n` 写一条，PgUp / PgDn 滚动正文。
+- 状态每五秒刷新。按 `r` 手动刷新，`?` 查看操作提示，`q` 退出。原有 `:` 命令也可继续使用。
+
+#### 个人总控台
+
+在 DSH Web 的 `/dsh-longing/` 打开。工作状态可手动保存当前任务，点「跟随日程」可恢复按当前时段取任务。位置与穿着模块可以沿公寓出口移动并更换衣服，变更直接保存在虚拟公寓。地点按公寓、当前日程、Longing 备用地点的顺序取值。穿着优先读取公寓，缺少公寓穿着时使用当前日程的穿搭。
+
+`GET /dsh-longing/api/status` 使用与面板相同的 `x-desire-token`，返回纯文本如 `客厅-写代码`。连字符在内最多 10 个可见字符。只有一个字段时只返回该字段，两者都缺失时返回 `暂无状态`。需要完整信息时使用 `GET /dsh-longing/api/life`。
 
 ### 8.2 工具（给模型用的）
 
