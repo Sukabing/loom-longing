@@ -89,6 +89,7 @@ const scheduleSettings = {
 }
 const historyFields = [['l', 'lust'], ['d', 'lewd'], ['p', 'possess'], ['a', 'affection']]
 const ranges = [12, 48, 144, 288]
+let settingsFilter = ''
 const settings = {
   personaName: { label: '显示名称', help: '面板和日记使用的称呼。', type: 'text' },
   personaNote: { label: '人设补充', help: '会注入到角色提示。', type: 'text' },
@@ -100,6 +101,31 @@ const settings = {
   diaryDays: { label: '网页日记天数', help: '原网页面板默认打开的日记天数。', min: 1, max: 30, step: 1, integer: true },
   pauseEnabled: { label: '允许暂停', help: '开启后可以在状态页设置暂停时长。', type: 'boolean' },
 }
+const cooldownLabels = {
+  proactiveCooldownMin: '主动搭话冷却（分钟）',
+  cooldownMin: '通用冷却（分钟）',
+  urgeRepeatMin: '高唤起档冷却（分钟）',
+  idleTriggerMin: '冷场等待（分钟）',
+  proactivePerHour: '每小时主动次数',
+  proactiveMaxPerDay: '每日主动次数',
+}
+
+function loadSettingsFields(fields) {
+  if (!fields) return
+  for (const [key, spec] of Object.entries(fields)) {
+    const previous = settings[key]
+    const help = spec.description || previous?.help || key
+    const field = { label: cooldownLabels[key] || previous?.label || help, help }
+    if (spec.type === 'number') {
+      const step = spec.step ?? previous?.step ?? 1
+      Object.assign(field, { min: spec.min ?? -Infinity, max: spec.max ?? Infinity, step })
+    } else if (spec.type === 'boolean') field.type = 'boolean'
+    else if (spec.type === 'array') field.type = key === 'channels' ? 'channels' : 'list'
+    else Object.assign(field, { type: 'text', maxLength: 12000 })
+    settings[key] = field
+  }
+}
+
 const views = tabs.map(() => ({ data: null, cursor: 0, detailTop: 0, detailOnly: false }))
 let tab = 0
 let range = 1
@@ -182,11 +208,13 @@ function options() {
   }
   if (tab === MOOD) {
     return [...DIMS.map((key) => ({ key, title: DIM_NAMES[key] + '  ' + shown(data[key]) })),
-      { key: 'pause', title: '设置暂停时长' }, { key: 'resume', title: '恢复运行' }]
+      { key: 'scene', title: '当前场景' }, { key: 'pause', title: '设置暂停时长' }, { key: 'resume', title: '恢复运行' }]
   }
   if (tab === HISTORY) return historyFields.map(([key, dim]) => ({ key, title: DIM_NAMES[dim] }))
   if (tab === DIARY) return (data.days || []).map((day) => ({ title: day.date, day }))
-  return Object.entries(settings).filter(([key]) => Object.hasOwn(data, key)).map(([key, field]) => {
+  return Object.entries(settings).filter(([key, field]) => Object.hasOwn(data, key) &&
+    [key, field.label, field.help].some(text => text?.toLowerCase().includes(settingsFilter)))
+    .sort(([a], [b]) => Number(Object.hasOwn(cooldownLabels, b)) - Number(Object.hasOwn(cooldownLabels, a))).map(([key, field]) => {
     const value = data[key]
     return { key, title: field.label + '  ' + (typeof value === 'boolean' ? value ? '开' : '关' : '') }
   })
@@ -317,7 +345,7 @@ function render() {
     : [
       columns() < 36 ? 'Tab 切页 · ↑↓ 选择\nEnter 操作' : 'Tab 切页 · ↑↓ 选择 · Enter 操作',
       detailOnly && !wide() ? 'Esc 返回列表 · PgUp/PgDn 滚动'
-        : tab === HISTORY ? '←→ 采样 · T 采样范围' : tab === DIARY ? 'N 写日记 · PgUp/PgDn 滚动' : 'PgUp/PgDn 滚动详情',
+        : tab === SETTINGS ? '/ 搜索设置' : tab === HISTORY ? '←→ 采样 · T 采样范围' : tab === DIARY ? 'N 写日记 · PgUp/PgDn 滚动' : 'PgUp/PgDn 滚动详情',
       columns() < 28 ? 'R 刷新 ? 帮助 Q 退出' : 'R 刷新 · ? 帮助 · Q 退出',
     ].join(wide() ? '  ' : '\n')
   const header = wrap((views[LIFE].data?.profile?.name || 'Longing') + ' · 个人总控台  ' + tabsLine, width)
@@ -367,6 +395,7 @@ async function refreshView() {
   }
   if (!visibleTabs().includes(tab)) tab = LIFE
   const response = await api(routes[tab])
+  if (tab === SETTINGS) loadSettingsFields((await api('config/meta')).fields)
   if (tab < LIFE_CORE) {
     current().data = response
   } else if (response.installed) {
@@ -404,8 +433,9 @@ function openEditor(field, value, save, label = field.label, help = field.help) 
 
 function editDimension(key) {
   const state = views[0].data
-  const title = '调整' + DIM_NAMES[key]
-  const edit = () => openEditor({ min: 0, max: 100, step: 1 }, shown(state[key]),
+  const title = key === 'scene' ? '当前场景' : '调整' + DIM_NAMES[key]
+  const edit = () => openEditor(key === 'scene' ? { type: 'text', maxLength: 40 } : { min: 0, max: 100, step: 1 },
+    key === 'scene' ? String(state.scene ?? '') : shown(state[key]),
     (value) => api('state', { [key]: value }), title, '显示的上限会随其他维度变化。')
   if (state.debug) return edit()
   openEditor({ type: 'confirm' }, '', async () => {
@@ -477,13 +507,14 @@ function activate() {
 
 function inputValue(field, value) {
   if (field.min !== undefined) {
-    if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) throw new Error('请输入数字。')
+    if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) throw new Error('请输入数字。')
     const number = Number(value)
     if (number < field.min || number > field.max || (field.integer && !Number.isInteger(number))) {
       throw new Error(`请输入 ${field.min}–${field.max} 之间的${field.integer ? '整数' : '数字'}。`)
     }
     return number
   }
+  if (field.type === 'list') return value.split(/[,，、;；]+/).map(part => part.trim()).filter(Boolean)
   if (field.type === 'channels') {
     const names = value.split(/[,，\s]+/).filter(Boolean)
     if (names.length > 8 || names.some((name) => !/^[a-z0-9_-]{1,16}$/i.test(name))) {
@@ -544,7 +575,7 @@ function editKey(char, key) {
       const direction = ['left', 'down'].includes(key.name) || char === '-' ? -1 : 1
       const step = field.step * (key.shift || ['+', '-', '='].includes(char) ? 5 : 1)
       const start = Number.isFinite(Number(editor.value)) ? Number(editor.value) : field.min
-      editor.value = shown(clamp(start + direction * step, field.min, field.max))
+      editor.value = String(Number(clamp(start + direction * step, field.min, field.max).toPrecision(12)))
       editor.typing = false
     } else if (key.ctrl && key.name === 'u') {
       editor.value = ''
@@ -552,7 +583,7 @@ function editKey(char, key) {
     } else if (key.name === 'backspace') {
       editor.value = Array.from(editor.value).slice(0, -1).join('')
       editor.typing = true
-    } else if (char && !key.ctrl && !key.meta && (field.min === undefined || /^[\d.]$/.test(char))) {
+    } else if (char && !key.ctrl && !key.meta && (field.min === undefined || /^[\d.-]$/.test(char))) {
       const maxLength = field.maxLength ?? (field.min === undefined ? field.type === 'diary' ? 4000 : 400 : 12)
       const next = field.min !== undefined && !editor.typing ? char : editor.value + char
       editor.value = clean(next).replace(/\n/g, ' ').slice(0, maxLength)
@@ -609,6 +640,11 @@ input.on('keypress', (char, key = {}) => {
     notice = `显示最近 ${ranges[range]} 个采样`
   } else if (tab === DIARY && letter === 'n') {
     openEditor({ type: 'diary' }, '', (text) => api('diary', { text }), '写日记', '输入想记下的内容。')
+  } else if (tab === SETTINGS && char === '/') {
+    openEditor({ type: 'text' }, settingsFilter, (query) => {
+      settingsFilter = query.trim().toLowerCase()
+      current().cursor = current().detailTop = 0
+    }, '搜索设置', '可搜索参数名或描述，清空显示全部。')
   } else if (char === ':') openEditor({ type: 'text' }, '', execute, '输入命令', 'pause 分钟 / resume / diary 正文 / set 键 JSON值')
   else if (letter === 'r') void refresh()
   else if (char === '?') notice = '方向键选一项，再按 Enter。竖屏日记可按 Enter 展开，Esc 返回。'

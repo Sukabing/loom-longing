@@ -1378,7 +1378,13 @@ export function apply(ctx, configIn) {
           const overridden = Object.keys(panelOverrides).filter(
             (k) => JSON.stringify(panelOverrides[k]) !== JSON.stringify(config?.[k]),
           )
-          return json(res, { overridden })
+          const fields = Object.fromEntries([...ALLOWED_KEYS].flatMap((key) => {
+            const schema = ConfigSchema.dict[key]
+            if (!schema) return []
+            const { min, max, step, description } = schema.meta
+            return [[key, { type: schema.type, min, max, step, description }]]
+          }))
+          return json(res, { overridden, fields })
         }
         if (url.startsWith('/dsh-longing/api/config/reset')) {
           const p = await body(req)

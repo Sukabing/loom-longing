@@ -937,7 +937,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     comfyLine +
     imageLine +
     (env?.comfyUp === true && env?.channel !== 'qq'
-      ? '明确的生图或重画请求当轮启动。主会话有 subagent 时优先派给子代理，传清参考与改动。子代理直接使用生图工具并返回原图。主会话负责交付。若要交付到 Loom，子代理完成后调用 loom_media，path 填本地原图，text 填给用户的说明。\n'
+      ? '明确的生图或重画请求当轮启动。主会话有 subagent 时优先派给子代理，传清参考与改动。子代理直接使用生图工具并返回原图。主会话负责交付。若要交付到 Loom，子代理完成后调用 loom_media，path 填本地原图，text 填给用户的说明。来自 Loom 的任务若失败或被取消、拿不到结果，同样用 loom_reply({text: "给用户的简短结果说明"}) 回报一次。\n'
       : '') +
     // 2026-11-07：语音条也归总闸管。关掉成人内容之后还发娇喘，等于开关失灵。
     (cfg?.voiceEnabled && nsfwOn && lust >= 80 ? '可以发一条语音条，只发一句。\n' : '') +
