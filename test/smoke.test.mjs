@@ -160,7 +160,8 @@ test('心情日记：事件自动归类，内心想法能单独记', async () =>
   const { call } = boot()
   await call('POST', '/dsh-longing/api/event', { name: 'praise' })
   await call('POST', '/dsh-longing/api/event', { name: 'blame' })
-  await call('POST', '/dsh-longing/api/diary', { text: '他今天回消息很快，我高兴得有点不像话' })
+  const saved = await call('POST', '/dsh-longing/api/diary', { text: '他今天回消息很快，我高兴得有点不像话' })
+  assert.equal(saved.json.ok, true)
 
   const d = await call('GET', '/dsh-longing/api/diary?days=1')
   const day = d.json.days[0]

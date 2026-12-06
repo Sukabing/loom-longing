@@ -21,6 +21,7 @@ const noop = () => {}
 function boot({ home = mkdtempSync(join(tmpdir(), 'longing-home-')), config = {}, ownerSessions = true } = {}) {
   mkdirSync(home, { recursive: true })
   const tools = []
+  const events = new Map()
   let handler = null
   const ctx = {
     logger: { info: noop, warn: noop, error: noop, debug: noop },
@@ -31,9 +32,15 @@ function boot({ home = mkdtempSync(join(tmpdir(), 'longing-home-')), config = {}
         : n === 'webServer'
           ? { register: ({ handler: h }) => { handler = h } }
           : n === 'tools'
-            ? { register: (def) => tools.push(def) }
+            ? { register: (def) => tools.push(def), definitions: () => tools }
             : undefined,
-    on: noop,
+    on: (name, listener) => events.set(name, listener),
+  }
+  if (config.targetSessionId) {
+    ctx.inject = ([name], mount) => mount({
+      [name]: name === 'systemPrompt' ? { context: noop } : ctx.get(name),
+      effect: fn => fn(),
+    })
   }
   // 每次 apply 都会重建这张表，测试里要能干净地模拟「没有通道登记主人」
   if (ownerSessions) {
@@ -65,7 +72,8 @@ function boot({ home = mkdtempSync(join(tmpdir(), 'longing-home-')), config = {}
     } catch {}
     return { ...out, json }
   }
-  return { home, dir, tools, call }
+  const sessionEvent = (type, data) => events.get('session/event')?.({ id: config.targetSessionId }, { type, data })
+  return { home, dir, tools, call, sessionEvent }
 }
 
 test('没配 statePath：状态落在 DSH 给插件家的目录，不是 cwd/workspace', async () => {
@@ -208,20 +216,56 @@ test('DSH 设置页改的配置不会被上次启动写下的快照盖住', asyn
   assert.equal(cfg2.json.decayPerHour, 5, '面板改过的键重启后仍按面板走')
 })
 
-test('面板 HTML：占位符都被替换，没填名字也不残留作者的角色名', async () => {
+test('浏览器面板默认关闭，TUI 仍可读取状态', async () => {
   const { call } = boot()
+  assert.equal((await call('GET', '/dsh-longing')).code, 404)
+  assert.equal((await call('GET', '/dsh-longing/wallpaper')).code, 404)
+  assert.equal((await call('GET', '/dsh-longing/api/state')).code, 200)
+})
+
+test('面板 HTML：占位符都被替换，没填名字也不残留作者的角色名', async () => {
+  const { call } = boot({ config: { webManagement: true } })
   const page = await call('GET', '/dsh-longing')
   assert.equal(page.code, 200)
   assert.doesNotMatch(page.body, /__TOKEN_FILE__/)
   assert.doesNotMatch(page.body, /__PERSONA__/)
-  // 没填 personaName 时标题就是「欲望面板」，不掺任何作者自己的角色名
-  assert.match(page.body, /<h1>欲望面板<\/h1>/)
+  // 没填 personaName 时标题就是「个人总控台」，不掺任何作者自己的角色名
+  assert.match(page.body, /<h1>个人总控台<\/h1>/)
 })
 
 test('填了 personaName 就用在面板标题上', async () => {
-  const { call } = boot({ config: { personaName: '小满' } })
+  const { call } = boot({ config: { personaName: '小满', webManagement: true } })
   const page = await call('GET', '/dsh-longing')
-  assert.match(page.body, /小满 · 欲望面板/)
+  assert.match(page.body, /小满 · 个人总控台/)
+})
+
+test('总控台状态接口沿用令牌，优先显示公寓地点和手动任务', async (t) => {
+  const { call, dir } = boot({ config: { targetSessionId: 'console-owner', scene: '旧地点' } })
+  globalThis.__angelWorldSnapshot = (id) => id === 'console-owner'
+    ? { room: { name: '客厅' }, outfit: { name: '睡衣' } } : null
+  globalThis.__dshDailyScheduleSnapshot = (id) => id === 'console-owner'
+    ? { current: { location: '办公室', activity: '开会' } } : null
+  t.after(() => {
+    delete globalThis.__angelWorldSnapshot
+    delete globalThis.__dshDailyScheduleSnapshot
+  })
+  const api = '/dsh-longing/api'
+  assert.equal((await call('GET', api + '/status', undefined, '')).code, 401)
+  assert.match((await call('GET', api + '/status')).type, /^text\/plain/)
+  assert.equal((await call('GET', api + '/status')).body, '客厅-开会')
+
+  const task = '整理项目文档并检查构建结果'
+  const update = await call('POST', api + '/life', { action: 'task', task })
+  assert.equal(update.json.status.task, task)
+  assert.equal(update.json.status.outfit, '睡衣')
+  assert.equal(JSON.parse(readFileSync(join(dir, '欲望状态.json'), 'utf8')).currentTask, task)
+  assert.equal((await call('GET', api + '/status')).body, '客厅-整理项目文档并')
+
+  assert.equal((await call('POST', api + '/life', { action: 'task', task: '' })).json.status.short, '客厅-开会')
+  delete globalThis.__angelWorldSnapshot
+  assert.equal((await call('GET', api + '/status')).body, '办公室-开会')
+  delete globalThis.__dshDailyScheduleSnapshot
+  assert.equal((await call('GET', api + '/status')).body, '旧地点')
 })
 
 test('主动发图跟着 autoInitiate 走：没开就一张都不发', () => {
@@ -279,9 +323,67 @@ test('调用方只给几个键，也要得到全部默认值', async () => {
   // 三个锚点参数，103 → 108，API 95 → 100
   // 2026-11-21（v1.16.0）：内心自述层加 feelEnabled / feelMaxChars / feelInjectCount /
   // feelStaleHours / feelDriftMin，GET /api/config 100 → 105（feelEnabled 公共版默认关）
-  assert.equal(keys.length, 104, `实际 ${keys.length} 项`)
+  assert.equal(keys.length, 114, `实际 ${keys.length} 项`)
   assert.ok('personaName' in cfg.json && 'proactivePerHour' in cfg.json)
   assert.ok(!('lust' in cfg.json) && !('scene' in cfg.json), '状态键不该出现在配置接口里')
+})
+
+test('MCP 生图状态和注入跟随 DSH 工具注册及面板设置', async () => {
+  const { call, tools, dir } = boot({ config: { mcpImageServer: 'drawing', channels: ['web'], scheduleEnabled: false } })
+  const api = '/dsh-longing/api/'
+  const tool = 'mcp__drawing__text_to_image'
+  tools.push({ name: 'mcp__another__generate_image' }, { name: 'mcp__drawing__models' })
+  assert.equal((await call('GET', api + 'comfy')).json.up, false)
+
+  tools.push({ name: tool })
+  assert.equal((await call('GET', api + 'comfy')).json.tool, tool)
+  globalThis.__dshLongingRefresh()
+  assert.ok(readFileSync(join(dir, '欲望注入.web.txt'), 'utf8').includes(tool))
+
+  const customTool = 'mcp__drawing__paint'
+  tools.push({ name: customTool })
+  assert.equal((await call('POST', api + 'config', { mcpImageTool: customTool })).code, 200)
+  assert.equal((await call('GET', api + 'comfy')).json.tool, customTool)
+
+  assert.equal((await call('POST', api + 'config', { mcpImageServer: '' })).code, 200)
+  assert.equal((await call('GET', api + 'comfy')).json.backend, 'comfyui')
+})
+
+test('Web 主动发图只为已完成并实际展示 MCP 结果的自我感知轮记账', () => {
+  const { tools, dir, sessionEvent } = boot({ config: {
+    targetSessionId: 'mcp-web-owner', channels: ['web'], mcpImageServer: 'drawing',
+    autoInitiate: true, imageThreshold: 0, imagesPerDay: 1, scheduleEnabled: false, quietHours: '',
+  } })
+  const generator = 'mcp__drawing__generate_image'
+  const getResult = 'mcp__drawing__get_result'
+  const url = 'https://example.com/image.png?token=generated'
+  tools.push({ name: generator }, { name: getResult })
+  sessionEvent('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '你好' }] })
+  const state = () => JSON.parse(readFileSync(join(dir, '欲望状态.json'), 'utf8'))
+  const prompt = () => readFileSync(join(dir, '欲望注入.web.txt'), 'utf8')
+  globalThis.__dshLongingRefresh()
+  assert.match(prompt(), /可以主动发图/)
+  assert.ok(prompt().includes(getResult))
+
+  function draw(turn, { publish = true, source = 'dsh-life-core', reason = 'completed' } = {}) {
+    sessionEvent('turn/start', { turn })
+    sessionEvent('user/message', { source: { kind: source }, content: [{ type: 'text', text: '[life-core] 自我感知' }] })
+    sessionEvent('tool/call', { turn, name: generator, callId: 'generate' })
+    sessionEvent('tool/result', { turn, message: { toolCallId: 'generate', content: [{ type: 'text', text: 'task_id: example' }] } })
+    sessionEvent('tool/call', { turn, name: getResult, callId: 'result' })
+    sessionEvent('tool/result', { turn, message: { toolCallId: 'result', content: [{ type: 'text', text: '图片链接：' + url }] } })
+    if (publish) sessionEvent('assistant/message', { turn, message: { content: [{ type: 'text', text: `![风景](${url})` }] } })
+    sessionEvent('turn/end', { turn, reason: { kind: reason } })
+  }
+
+  draw(1, { publish: false })
+  draw(2, { source: 'user' })
+  draw(3, { reason: 'aborted' })
+  assert.equal(state().imageLog.length, 0)
+  draw(4)
+  draw(5)
+  assert.equal(state().imageLog.length, 1)
+  assert.doesNotMatch(prompt(), /可以主动发图/)
 })
 
 // 1.12 删掉 ownerIds 之后：旧版本写下的整份面板快照还带着它（没有 __panelKeys 标记），
@@ -301,4 +403,21 @@ test('旧面板文件里的死键不再复活', async () => {
   assert.equal(onDisk.autoInitiate, true, '面板真改过的键要保留')
   assert.equal(onDisk.quietHours, '01:00-06:00')
   assert.ok(Array.isArray(onDisk.__panelKeys) && onDisk.__panelKeys.includes('autoInitiate'))
+})
+
+
+test('场景性欲降幅只按色情值和疲劳调整，只对绑定会话记一次', async () => {
+  const { dir, call } = boot({ config: { targetSessionId: 'test-owner', lust: 60, lewd: 40, fatigue: 50 } })
+  const save = await call('POST', '/dsh-longing/api/config', { sceneClimaxLustDrop: 20 })
+  assert.equal(save.json.sceneClimaxLustDrop, 20)
+  const finish = globalThis.__dshLongingSceneClimax
+  assert.equal(finish('other', 'round:0'), null)
+  const result = finish('test-owner', 'round:0')
+  assert.ok(Math.abs(result.ratio - 21.5) < 0.0001)
+  assert.ok(Math.abs(result.after - 47.1) < 0.0001)
+  assert.deepEqual(finish('test-owner', 'round:0'), result)
+  const saved = JSON.parse(readFileSync(join(dir, '欲望状态.json'), 'utf8'))
+  assert.equal(saved.lust, 47.1)
+  const second = finish('test-owner', 'round:1')
+  assert.equal(second.ratio, result.ratio)
 })

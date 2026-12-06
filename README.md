@@ -1,4 +1,6 @@
-# dsh-longing（暗涌）
+# Loom Longing（暗涌）
+
+[Loom Project](https://github.com/Sukabing/loom-project) 的可选 DSH 插件。此仓库 fork 自 [mearihaka/dsh-longing](https://github.com/mearihaka/dsh-longing)，保留上游 MIT 许可和 `dsh-longing` 插件标识。本 fork 提供适配宽屏和竖屏的终端面板。
 
 **让她有「今天」。**
 
@@ -180,12 +182,9 @@ statePath（显式配）> DSH_LONGING_DIR 环境变量 > DSH 给的插件家目�
 
 ### 6.4 打开面板
 
-```
-http://127.0.0.1:<DSH端口>/dsh-longing
-```
+在 DSH Web 启动后运行 `loom-longing-tui`。安装包提供该命令，源码也可用 `node bin/loom-longing-tui.js` 启动。
 
-首次打开要粘一次令牌（内容在 `<状态目录>/面板令牌.txt`），存在 `sessionStorage` 里，关掉标签页就没了。
-也可以直接带参数进：`…/dsh-longing?token=<令牌>`。
+如需浏览器面板，在 profile 配置中把 `dsh-longing` 的 `webManagement` 设为 `true`，然后访问 `http://127.0.0.1:<DSH端口>/dsh-longing`，用状态目录中的面板令牌登录。
 
 ### 6.5 装完自检（四条，都能过就算装好了）
 
@@ -234,11 +233,11 @@ node --test --test-concurrency=1
     debugMode: true                               # 想直接拖滑块改数值时
 ```
 
-### 7.3 配置项总表（schema 112 项；`GET /api/config` 返回 104 项）
+### 7.3 配置项总表（schema 114 项，`GET /api/config` 返回 106 项）
 
-下面 112 项是 `src/config.js` 里声明的全部配置。其中 8 项（`lust / lewd / possess / shame / resist /
+下面 114 项是 `src/config.js` 里声明的全部配置。其中 8 项（`lust / lewd / possess / shame / resist /
 fatigue / affection / scene`）是**初始数值**，属状态、面板和 API 都不返回（见 4.4），所以
-`GET /api/config` 实际回 104 项。
+`GET /api/config` 实际回 106 项。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -378,6 +377,32 @@ fatigue / affection / scene`）是**初始数值**，属状态、面板和 API �
 
 **只有行为参数会被保存**：点「保存设置」绝不会把当时的状态快照写进配置 —— 否则重启就会把数值
 倒回上一次保存设置那一刻。
+
+#### 终端面板
+默认使用终端面板。浏览器页面默认关闭，终端仍通过 DSH Web 宿主访问 API。
+如需浏览器面板，可在 profile 的 `cordis.patch.yml` 中为 `dsh-longing` 设置 `webManagement: true`。
+
+
+
+启动 DSH Web 后，在交互式终端运行 `loom-longing-tui`。从源码也可以运行 `node bin/loom-longing-tui.js`。
+默认连接 `http://127.0.0.1:3080/dsh-longing`，从状态目录读取面板令牌。
+不同端口可传入第一个参数或设置 `DSH_LONGING_URL`，可用第二个参数指定令牌文件。
+
+- `Tab` 和 `Shift+Tab` 切换总览、情绪、历史、日记和个人与设置。用 ↑↓ 选择，按 Enter 操作。PgUp 和 PgDn 滚动详情，窄屏可按 Esc 返回列表。
+- 总览显示当前任务、位置、穿着和今日日程。保存任务可覆盖当前日程任务。清空任务或选择「跟随日程」可恢复。绑定公寓后，选择相邻房间或服装，按 Enter 并确认。
+- 历史页用 `t` 切换采样范围，←→ 查看采样。日记页按 `n` 写一条。个人与设置页可以编辑显示名称和人设补充。
+- 总览和情绪每五秒刷新。按 `r` 手动刷新，`q` 退出。脚本可运行 `loom-longing-tui --status` 读取一行最多 10 字的摘要，或直接调用 `GET /dsh-longing/api/status`，携带 `x-desire-token`。
+
+在 profile 里为 Longing 配置 `targetSessionId`，与虚拟公寓与日程使用同一个会话。日程和公寓由独立的 DSH bundle 提供，TUI 通过 Longing 的 `/api/life` 访问。环境或日程未接入时仍可编辑手动任务、查看情绪和管理个人信息。
+
+| 同进程插件接口 | 用途 |
+| --- | --- |
+| `__angelWorldSnapshot(sessionId)` | 返回该会话的 `room`、`outfit`、`exits`、`outfits`，每项使用 `id` 与 `name` |
+| `__angelWorldChange(sessionId, { action, target })` | 处理 `move` 和 `wear`，返回变更后的公寓快照 |
+| `__dshDailyScheduleSnapshot(sessionId, { forPrompt })` | 返回 `date`、`timeZone`、`items` 和 `current`。当前条目可带 `activity`、`location`、`scene`、`outfitLabel` |
+| `__dshLongingConsoleStatus(sessionId)` | 供日程插件读取绑定会话的实际地点、穿着和任务，组装提示时可避免重复采用计划地点 |
+
+会话不匹配时接口返回 `null`。公寓位置与穿着优先，当前日程提供后备信息，Longing 的 `scene` 是最后一级备用地点。手动任务优先于日程任务。浏览器页面关闭时，令牌保护的接口仍可供 TUI 使用。
 
 ### 8.2 工具（给模型用的）
 
@@ -1141,7 +1166,7 @@ src/events.js     事件表与冲击（纯函数，有测试）
 src/diary.js      心情日记
 src/unlock.js     渐进解锁
 src/proactive.js  主动开口 / 发图的判据与账本（纯函数，有测试）
-src/config.js     全部配置项（schemastery，112 项）
+src/config.js     全部配置项（schemastery，114 项）
 panel/index.html  面板（单文件，无构建，无外部资源）
 test/             node --test 用例（222 条，11 个文件）
 tools/preview.mjs 命令行预览：看现在到底注入了什么

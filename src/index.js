@@ -1,9 +1,11 @@
+import { installedConsolePlugins, manageConsolePlugin } from './console-plugins.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveConsoleStatus, statusText } from './console-status.js'
 import { ConfigSchema, validatePatch } from './config.js'
 import { addThought, formatDay, noteReflect, pruneDiary, recentDiary, recordEvent, replaceThoughts, todayOf } from './diary.js'
 // 2026-11-08：日记改由她自写（当天事件 + 七维状态 → 模型 → 一两句第一人称）。
@@ -62,7 +64,7 @@ const NUM_KEYS = new Set([
   'lewdDirect', 'possessJealous', 'fatigueTired', 'shameHiding', 'resistHolding',
   'affectionGain', 'affectionDecay', 'affectionClose', 'affectionDevoted',
   'cooldownMin', 'resistWeight', 'affectionWeight', 'coldLust', 'shyLewd', 'distantPossess', 'numbAffection',
-  'explicitThreshold', 'imageThreshold', 'imagesPerDay', 'jealousy', 'rejectionPenalty',
+  'explicitThreshold', 'sceneInviteThreshold', 'sceneClimaxThreshold', 'sceneClimaxSpeed', 'sceneClimaxCount', 'sceneClimaxLustDrop', 'imageThreshold', 'imagesPerDay', 'jealousy', 'rejectionPenalty',
   'comfyProbeSec', 'interactionLust', 'couplingRate', 'eventGain', 'lonelyHours', 'diaryDays',
   // 1.14.0：自写日记的旋钮。同样必须进清单 —— 不进来就是「面板能填、值原地不动」。
   'diaryPerDay', 'diaryMinGapMin', 'diaryMinEvents', 'diaryMaxChars', 'diaryMaxTokens', 'diaryTemperature',
@@ -79,7 +81,8 @@ const NUM_KEYS = new Set([
   'anchorHalfLifeDays', 'anchorMinStrength', 'anchorMaxTotal',
 ])
 const BOOL_KEYS = new Set([
-  'enabled', 'stealthInjection', 'autoInitiate', 'nsfwEnabled', 'nsfwImages', 'curveEnabled', 'presetsEnabled', 'voiceEnabled',
+  'webManagement',
+  'sceneClimaxAutoCount', 'enabled', 'stealthInjection', 'autoInitiate', 'nsfwEnabled', 'nsfwImages', 'curveEnabled', 'presetsEnabled', 'voiceEnabled',
   'memoryEnabled', 'scheduleEnabled', 'pauseEnabled', 'ownerOnly', 'comfyEnabled', 'comfyAutoLaunch',
   'couplingEnabled', 'debugMode', 'feedbackThink', 'feedbackHint', 'feedbackSpeak', 'feedbackAct', 'unlocksEnabled',
   'curioEnabled',
@@ -91,7 +94,7 @@ const BOOL_KEYS = new Set([
 ])
 const STR_KEYS = new Set([
   'channels', 'peakWindow', 'activeHours', 'quietHours', 'sleepWindow', 'pauseWord', 'personaNote',
-  'comfyBaseUrl', 'comfyLaunchScript', 'comfyLaunchAllowDir', 'statePath', 'migrateFrom', 'negBreakpoints',
+  'mcpImageServer', 'mcpImageTool', 'comfyBaseUrl', 'comfyLaunchScript', 'comfyLaunchAllowDir', 'statePath', 'migrateFrom', 'negBreakpoints',
   'personaName', 'toolName',
   'curioTopics',
   'diaryProvider', 'diaryModel', 'diaryPersona',
@@ -139,7 +142,7 @@ function nextWriteSeq(file) {
   return n
 }
 
-function writeJson(file, data, logger) {
+function writeJson(file, data, logger, retries = 4) {
   // 原子写：临时文件 + rename。Windows 上被占用会 EPERM，用 setTimeout 异步重试。
   // 重试前先看目标文件的 mtime：如果在我们写 tmp 之后有人写过，说明对方的数据更新，
   // 我们这份是旧快照 —— 直接放弃，别把别人的更新盖回去（那会静默丢事件增量）。
@@ -175,7 +178,7 @@ function writeJson(file, data, logger) {
         renameSync(tmp, file)
         ok = true
       } catch (e) {
-        if (n < 4) {
+        if (n < retries) {
           const t = setTimeout(() => attempt(n + 1), 20 * (n + 1))
           t?.unref?.()
         } else {
@@ -234,7 +237,7 @@ function homeDirOf(ctx, logger) {
 }
 
 export function apply(ctx, configIn) {
-  const logger = ctx?.logger ?? console
+  const logger = ctx?.inject ? console : ctx?.logger ?? console
   // DSH 正常会先把 schema 默认值填好再交给 apply()；但别的插件、脚本、测试直接调 apply()
   // 时只会拿到调用方写的那几个键 —— 这时面板会变成「只有一项配置」，看起来像插件坏了。
   // 自己补一次全量默认值，任何入口进来都得到同一份全量默认值。
@@ -246,6 +249,9 @@ export function apply(ctx, configIn) {
       return { ...(configIn ?? {}) }
     }
   })()
+  const targetSessionId = String(config?.targetSessionId ?? '').trim()
+  const matchesSession = ({ agent } = {}) =>
+    Boolean(targetSessionId) && (agent?.session?.header?.id ?? agent?.session?.id ?? agent?.id) === targetSessionId
   const statePath = String(config?.statePath ?? '').trim()
   // 目录优先级：显式 statePath > 环境变量 > 插件家目录。
   // 绝对不碰任何具体盘符 —— 这里以前是 cwd/workspace。
@@ -454,8 +460,8 @@ export function apply(ctx, configIn) {
   }
 
   /** 落盘快照：只在写文件时取两位小数，内存里保持连续值（否则每分钟 0.005 的衰减会被抹平）。 */
-  function snapState() {
-    const out = { ...state }
+  function snapState(value = state) {
+    const out = { ...value }
     for (const k of VALUE_KEYS) out[k] = round2(out[k])
     return out
   }
@@ -488,6 +494,12 @@ export function apply(ctx, configIn) {
   // ── 心情日记：只写不推。谁想看就自己来读（面板 / /api/diary / 工具 / 文件）──
   let diary = pruneDiary(readJson(diaryFile, { days: {} }))
   const saveDiary = () => writeJson(diaryFile, diary, logger)
+  const recordDiaryThought = (text) => {
+    const next = addThought(diary, text, Date.now())
+    if (!writeJson(diaryFile, next, logger)) return false
+    diary = next
+    return true
+  }
   // 首启就把日记文件落下来：面板那张卡、README 里的文件表都默认它存在，
   // 等第一条事件才出现的话，别人会以为日记功能没装好。
   if (!existsSync(diaryFile)) saveDiary()
@@ -684,11 +696,34 @@ export function apply(ctx, configIn) {
   // known=false 表示「没探测过」：这时注入里不许出现任何生图判断句，
   // 否则会像 1.0.0 那样把「还没探测」写成「图床没开」，她从此不敢生图。
   const comfy = { up: false, known: false, checkedAt: 0, url: '', error: '' }
+  let imageToolRegistry
+  const mcpImageStatus = (eff) => {
+    const server = eff.mcpImageServer.trim()
+    const prefix = `mcp__${server}__`
+    const names = (imageToolRegistry?.definitions?.() ?? [])
+      .map(({ name }) => name)
+      .filter(name => name.startsWith(prefix) && /^[a-zA-Z0-9_-]+$/.test(name))
+    const configured = eff.mcpImageTool.trim()
+    const candidates = configured ? names.filter(name => name === configured) : names.filter(name =>
+      /^(?:generate[-_]?image|image[-_]?(?:generate|generation)|(?:text|txt)[-_]?(?:to|2)[-_]?(?:image|img)|draw[-_]?(?:image|picture)?|create[-_]?image)(?:_[a-f0-9]{12})?$/i.test(name.slice(prefix.length)))
+    const tool = candidates.length === 1 ? candidates[0] : ''
+    const resultTool = names.find(name => name === prefix + 'get_result') ?? ''
+    return {
+      backend: 'mcp', known: true, up: Boolean(tool), tool, resultTool,
+      error: tool ? '' : names.length
+        ? `请指定 MCP 生图工具的注册全名（已注册：${names.join('、')}）`
+        : '等待 DSH 注册 MCP 工具，请检查服务器连接',
+    }
+  }
+  const imageStatus = (eff) => eff.mcpImageServer?.trim()
+    ? mcpImageStatus(eff)
+    : { ...comfy, backend: 'comfyui' }
   let lastLaunchAt = 0
   globalThis.__dshComfyUp = null
 
   const launchComfy = () => {
     const eff = settings()
+    if (eff?.mcpImageServer?.trim()) return false
     const script = String(eff?.comfyLaunchScript ?? '').trim()
     if (!script || !existsSync(script)) return false
     // 只认脚本/可执行文件，并且必须落在白名单目录里。
@@ -729,6 +764,11 @@ export function apply(ctx, configIn) {
 
   async function probeComfy() {
     const eff = settings()
+    if (eff?.mcpImageServer?.trim()) {
+      comfy.known = false
+      globalThis.__dshComfyUp = null
+      return
+    }
     // comfyEnabled 只关「自动探测/拉起」，不代表后端不可用 —— 关掉时按未知处理
     if (eff?.comfyEnabled === false) {
       comfy.known = false
@@ -774,7 +814,7 @@ export function apply(ctx, configIn) {
 
   // 注入块：每轮 tick / 每次状态变更生成一次，写文件 + 挂到 globalThis，供任何通道插件取用
   const injectFile = join(baseDir, '欲望注入.txt')
-  function refreshBlock() {
+  function refreshBlock(channel, sourceState = state) {
     const eff = settings()
     // 2026-11-9：把「她自己写下的日记」带进注入块。取今天最后两条，
     // 太多会盖过七维，太少则接不上刚才的心气。
@@ -782,7 +822,16 @@ export function apply(ctx, configIn) {
       .slice(-2)
       .map((x) => String(x?.text ?? ''))
       .filter(Boolean)
-    const env = { comfyUp: comfy.known ? comfy.up : null, thoughts: todayThoughts }
+    const image = imageStatus(eff)
+    const env = {
+      comfyUp: image.known ? image.up : null,
+      mcpImage: image.backend === 'mcp',
+      imageTool: image.tool,
+      imageResultTool: image.resultTool,
+      allowWebProactiveImage: globalThis.__angelSceneStatus?.(targetSessionId)?.phase !== 'active',
+      thoughts: todayThoughts,
+    }
+    if (channel) return buildBlock(sourceState, eff, { ...env, channel })
     const channels = Array.isArray(eff?.channels) ? eff.channels.map(String) : ['qq']
     const perChannel = {}
     for (const ch of channels) {
@@ -1059,7 +1108,8 @@ export function apply(ctx, configIn) {
   let lastComfySig = ''
   const comfyTimer = setInterval(async () => {
     await probeComfy().catch(() => {})
-    const sig = `${comfy.known}:${comfy.up}`
+    const image = imageStatus(settings())
+    const sig = `${image.backend}:${image.known}:${image.up}:${image.tool ?? ''}:${image.resultTool ?? ''}`
     if (sig !== lastComfySig) {
       lastComfySig = sig
       refreshBlock()
@@ -1071,10 +1121,8 @@ export function apply(ctx, configIn) {
     // 只有自己还是当前代际时才退回计数：旧实例销毁不该把新实例的标记清掉
     if (num(globalThis.__dshLongingGen) === myGen) globalThis.__dshLongingGen = myGen - 1
     clearInterval(comfyTimer)
-    if (webTimer) clearTimeout(webTimer)
-    if (toolTimer) clearTimeout(toolTimer)
     // 全局入口也要摘掉：不然热重载后通道插件还调着旧闭包，用过期 state 覆盖注入文件
-    for (const k of ['__dshDesireBlock', '__dshDesireBlocks', '__dshLongingNote', '__dshLongingEvent', '__dshLongingState', '__dshLongingProactive', '__dshLongingMarkInitiate', '__dshLongingPauseWord', '__dshLongingImageGate', '__dshLongingMarkImage', '__dshLongingNoteFeel', '__dshLongingRefresh', '__dshLongingDiary', '__dshLongingDiaryText', '__dshComfyUp', '__dshQqLastOwnerAt', '__dshLongingInternals', '__dshLongingBehavior']) {
+    for (const k of ['__dshDesireBlock', '__dshDesireBlocks', '__dshLongingNote', '__dshLongingEvent', '__dshLongingState', '__dshLongingSceneInputs', '__dshLongingCanInvite', '__dshLongingSceneClimax', '__dshLongingProactive', '__dshLongingMarkInitiate', '__dshLongingPauseWord', '__dshLongingImageGate', '__dshLongingMarkImage', '__dshLongingNoteFeel', '__dshLongingRefresh', '__dshLongingDiary', '__dshLongingDiaryText', '__dshComfyUp', '__dshQqLastOwnerAt', '__dshLongingInternals', '__dshLongingBehavior']) {
       try {
         delete globalThis[k]
       } catch {}
@@ -1188,11 +1236,72 @@ export function apply(ctx, configIn) {
   if (typeof timer?.unref === 'function') timer.unref()
   ctx?.on?.('dispose', () => clearInterval(timer))
 
+  function consoleSnapshot(forPrompt = false) {
+    let environment = null
+    let schedule = null
+    try {
+      environment = globalThis.__angelWorldSnapshot?.(targetSessionId) ?? null
+    } catch (error) {
+      logger.warn?.('[dsh-longing] 读取虚拟环境失败：' + String(error))
+    }
+    try {
+      schedule = globalThis.__dshDailyScheduleSnapshot?.(targetSessionId, { forPrompt }) ?? null
+    } catch (error) {
+      logger.warn?.('[dsh-longing] 读取日程失败：' + String(error))
+    }
+    const task = statusText(state.currentTask)
+    const status = resolveConsoleStatus({ environment, schedule, taskOverride: task, legacyScene: state.scene })
+    return { environment, schedule, status, task }
+  }
+
+  // [loom-status-fix 2026-12-06] loom 绑的会话和 targetSessionId 不是同一个：
+  // loom 用 autoSession 自动建会话，id 会变；targetSessionId 是写死在
+  // cordis.patch.yml 里的常量。原来这里要求 id === targetSessionId，于是
+  // loom 一调就拿到 null，外层抛「Longing 暂无地点或任务」，简介永远不更新。
+  // 改成：认 targetSessionId + loom-agent-state.json 里当前绑定的会话。
+  // 这个函数只挂在 globalThis 上给 loom-agent 调，别处不调它。
+  const loomBoundSessionIds = () => {
+    const ids = new Set()
+    if (targetSessionId) ids.add(targetSessionId)
+    try {
+      const fp = join(homedir(), '.dsh', 'loom-agent-state.json')
+      const parsed = JSON.parse(readFileSync(fp, 'utf8'))
+      const bindings = parsed && typeof parsed === 'object' ? parsed.bindings : null
+      for (const b of Object.values(bindings ?? {})) {
+        const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : ''
+        if (sid) ids.add(sid)
+      }
+    } catch { /* 读不到就只认 targetSessionId，下面另有放宽 */ }
+    return ids
+  }
+  const consoleStatus = (id) => {
+    if (!id) return consoleSnapshot(true).status
+    const ids = loomBoundSessionIds()
+    // 只读到 targetSessionId（state 文件没读到）时按老行为放宽，别让状态再断一次
+    if (ids.size <= 1) return consoleSnapshot(true).status
+    return ids.has(id) ? consoleSnapshot(true).status : null
+  }
+  if (targetSessionId) {
+    globalThis.__dshLongingConsoleStatus = consoleStatus
+    ctx?.on?.('dispose', () => {
+      if (globalThis.__dshLongingConsoleStatus === consoleStatus) delete globalThis.__dshLongingConsoleStatus
+    })
+  }
+
+  function updateCurrentTask(task) {
+    if (typeof task !== 'string' || Array.from(task).length > 80 || /[\r\n]/u.test(task)) {
+      throw new Error('任务须为 80 字以内的单行文字')
+    }
+    const next = { ...state, currentTask: statusText(task), updatedAt: Date.now() }
+    if (!writeJson(stateFile, snapState(next), logger, 0)) throw new Error('任务保存失败')
+    state = next
+  }
+
   // ── 面板 HTTP 路由（由 DSH 的 webServer 提供，不再依赖 Python）──
   const registerWeb = (web) => {
     const send = (res, code, body, type = 'application/json; charset=utf-8') => {
       const data = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8')
-      res.writeHead(code, { 'content-type': type, 'content-length': data.length })
+      res.writeHead(code, { 'content-type': type, 'content-length': data.length, 'cache-control': 'no-store' })
       res.end(data)
     }
     const json = (res, obj) => send(res, 200, JSON.stringify(obj))
@@ -1230,7 +1339,7 @@ export function apply(ctx, configIn) {
     const here = dirname(fileURLToPath(import.meta.url))
     const panelDir = join(here, '..', 'panel')
 
-    web.register({
+    return web.register({
       kind: 'prefix',
       path: '/dsh-longing',
       handler: async (req, res) => {
@@ -1248,6 +1357,62 @@ export function apply(ctx, configIn) {
         if (url.startsWith('/dsh-longing/api/')) {
           const tok = String(req.headers['x-desire-token'] ?? '')
           if (!panelToken || !safeEqual(tok, panelToken)) return send(res, 401, 'unauthorized')
+        }
+        if (url === '/dsh-longing/api/status' && req.method === 'GET') {
+          return send(res, 200, consoleSnapshot().status.short, 'text/plain; charset=utf-8')
+        }
+        if (url === '/dsh-longing/api/plugins' && req.method === 'GET') {
+          return json(res, installedConsolePlugins())
+        }
+        if (url.startsWith('/dsh-longing/api/plugins/') && ['GET', 'POST'].includes(req.method)) {
+          const key = url.slice('/dsh-longing/api/plugins/'.length)
+          try {
+            const input = req.method === 'POST' ? await body(req) : undefined
+            if (req.method === 'POST' && (!input || typeof input !== 'object' || Array.isArray(input))) {
+              return send(res, 400, JSON.stringify({ error: '无效的插件参数' }))
+            }
+            return json(res, await manageConsolePlugin(key, targetSessionId, input))
+          } catch (error) {
+            return send(res, 400, JSON.stringify({ error: error.message }))
+          }
+        }
+        if (url === '/dsh-longing/api/life' && req.method === 'POST') {
+          const input = await body(req)
+          if (input?.action === 'task') {
+            try {
+              updateCurrentTask(input.task)
+            } catch (error) {
+              return send(res, 400, JSON.stringify({ error: error.message }))
+            }
+          } else if (['move', 'wear'].includes(input?.action) && typeof input.target === 'string') {
+            try {
+              const result = globalThis.__angelWorldChange?.(targetSessionId, { action: input.action, target: input.target })
+              if (!result) return send(res, 409, JSON.stringify({ error: '虚拟环境未绑定或不支持面板操作' }))
+            } catch (error) {
+              return send(res, 400, JSON.stringify({ error: error.message }))
+            }
+          } else {
+            return send(res, 400, JSON.stringify({ error: '无效的总控台操作' }))
+          }
+          return json(res, consoleSnapshot())
+        }
+        if (url === '/dsh-longing/api/life' && req.method === 'GET') {
+          try {
+            return json(res, {
+              ...consoleSnapshot(),
+              profile: { name: String(settings().personaName || 'Agent') },
+              scene: globalThis.__angelSceneStatus?.(targetSessionId) ?? null,
+              sceneInviteThreshold: settings().sceneInviteThreshold,
+              sceneClimaxThreshold: settings().sceneClimaxThreshold,
+              sceneClimaxSpeed: settings().sceneClimaxSpeed,
+              sceneClimaxCount: settings().sceneClimaxCount,
+              sceneClimaxAutoCount: settings().sceneClimaxAutoCount,
+              sceneClimaxLustDrop: settings().sceneClimaxLustDrop,
+            })
+          } catch (error) {
+            logger.warn?.('[dsh-longing] 读取生活面板失败：' + String(error))
+            return send(res, 500, JSON.stringify({ error: '读取生活状态失败' }))
+          }
         }
         if (url.startsWith('/dsh-longing/api/proactive')) {
           // 面板要能看见「为什么不能主动」，不然那栏数值改完像没反应一样。
@@ -1298,7 +1463,13 @@ export function apply(ctx, configIn) {
           const overridden = Object.keys(panelOverrides).filter(
             (k) => JSON.stringify(panelOverrides[k]) !== JSON.stringify(config?.[k]),
           )
-          return json(res, { overridden })
+          const fields = Object.fromEntries([...ALLOWED_KEYS].flatMap((key) => {
+            const schema = ConfigSchema.dict[key]
+            if (!schema) return []
+            const { min, max, step, description } = schema.meta
+            return [[key, { type: schema.type, min, max, step, description }]]
+          }))
+          return json(res, { overridden, fields })
         }
         if (url.startsWith('/dsh-longing/api/config/reset')) {
           const p = await body(req)
@@ -1381,9 +1552,10 @@ export function apply(ctx, configIn) {
           if (req.method === 'POST') {
             const p = await body(req)
             const text = String(p?.text ?? '').trim()
-            if (!text) return json(res, { error: 'empty' })
-            diary = addThought(diary, text, Date.now())
-            saveDiary()
+            if (!text) return send(res, 400, JSON.stringify({ error: 'empty', hint: '先填写要记下的内容' }))
+            if (!recordDiaryThought(text)) {
+              return send(res, 500, JSON.stringify({ error: 'write failed', hint: '日记未能保存到磁盘' }))
+            }
             return json(res, { ok: true, day: recentDiary(diary, 1)[0] })
           }
           const q = String(req.url ?? '').split('?')[1] ?? ''
@@ -1424,9 +1596,10 @@ export function apply(ctx, configIn) {
           const launched = launchComfy()
           await probeComfy().catch(() => {})
           refreshBlock()
-          return json(res, { launched, ...comfy })
+          return json(res, { launched, ...imageStatus(settings()) })
         }
-        if (url.startsWith('/dsh-longing/api/comfy')) return json(res, comfy)
+        if (url.startsWith('/dsh-longing/api/comfy')) return json(res, imageStatus(settings()))
+        if (settings().webManagement !== true || req.method !== 'GET') return send(res, 404, 'not found')
         if (url.startsWith('/dsh-longing/wallpaper')) {
           const f = join(panelDir, 'wallpaper.jpg')
           if (!existsSync(f)) return send(res, 404, 'no wallpaper')
@@ -1441,36 +1614,101 @@ export function apply(ctx, configIn) {
           // 占位符只出现在 <body data-token-file="…"> 里，不再出现在 <script> 里：
           // 脚本里那句「这个占位符还在不在」会被自己替换掉，逻辑永远为假（1.11.0 的坑）。
           .replace('__TOKEN_FILE__', tokenFile.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'))
-          // 面板标题不再写死作者的角色名：填了 personaName 就是「名字 · 欲望面板」，没填就是「欲望面板」。
+          // 面板标题不再写死作者的角色名：填了 personaName 就是「名字 · 个人总控台」，没填就是「个人总控台」。
           .replace(/__PERSONA__/g, personaLabel ? `${personaLabel} · ` : '')
         return send(res, 200, html, 'text/html; charset=utf-8')
       },
     })
   }
 
-  // webServer 可能比插件晚就绪：重试几次，拿不到就软失败（状态与工具照常）
-  let webTries = 0
-  let webTimer = null
-  const tryRegisterWeb = () => {
-    if (disposed) return
+  const mountWeb = (scoped) => {
+    scoped.effect(() => registerWeb(scoped.webServer), 'dsh-longing.panel')
+    logger.info('[dsh-longing] 面板路由已注册')
+  }
+  if (ctx?.inject) ctx.inject(['webServer'], mountWeb)
+  else {
     const web = ctx?.get?.('webServer')
-    if (web?.register) {
-      try {
-        registerWeb(web)
-        return
-      } catch (e) {
-        logger.warn?.(`[dsh-longing] 面板路由注册失败：${e?.message ?? e}`)
+    if (web?.register) registerWeb(web)
+  }
+  if (targetSessionId) {
+    let webImageTurn
+    ctx.on('session/event', (session, event) => {
+      if (session.id !== targetSessionId) return
+      const { type, data } = event
+      if (type === 'turn/start') {
+        webImageTurn = { turn: data.turn, calls: new Set(), urls: new Set(), allowed: false, published: false }
         return
       }
-    }
-    if (++webTries < 15) {
-      webTimer = setTimeout(tryRegisterWeb, 2000)
-      webTimer?.unref?.()
-      return
-    }
-    logger.info?.('[dsh-longing] webServer 不可用，面板路由未注册（状态与工具仍可用）')
+      if (type === 'user/message') {
+        const text = data?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+        if (data?.source?.kind === 'user') {
+          if (webImageTurn) {
+            webImageTurn.allowed = false
+            webImageTurn.human = true
+          }
+          globalThis.__dshLongingNote?.('owner', text)
+        }
+        if (webImageTurn && !webImageTurn.human && data?.source?.kind === 'dsh-life-core' && text.startsWith('[life-core] 自我感知')) {
+          const cfg = settings()
+          const image = imageStatus(cfg)
+          webImageTurn.allowed = image.backend === 'mcp' && image.up && cfg.channels?.includes('web') &&
+            globalThis.__angelSceneStatus?.(targetSessionId)?.phase !== 'active' &&
+            imageGate({ cfg, state }).allowed
+          webImageTurn.tool = image.tool
+          webImageTurn.resultTool = image.resultTool
+        }
+        return
+      }
+      if (!webImageTurn || data?.turn !== webImageTurn.turn) return
+      if (type === 'turn/end') {
+        const { published, tool } = webImageTurn
+        webImageTurn = undefined
+        if (published && data.reason?.kind === 'completed') {
+          markImage({ backend: 'mcp', channel: 'web', tool })
+        }
+        return
+      }
+      if (!webImageTurn.allowed) return
+      if (type === 'tool/call' && (data.name === webImageTurn.tool ||
+        (data.name === webImageTurn.resultTool && webImageTurn.calledGenerator))) {
+        if (data.name === webImageTurn.tool) webImageTurn.calledGenerator = true
+        webImageTurn.calls.add(data.callId)
+        return
+      }
+      if (type === 'tool/result' && webImageTurn.calls.delete(data.message?.toolCallId) && !data.message.isError) {
+        for (const part of data.message.content ?? []) {
+          if (part.type !== 'text') continue
+          for (const url of part.text.match(/https:\/\/[^\s<>()[\]"'，。]+/g) ?? []) webImageTurn.urls.add(url)
+        }
+        return
+      }
+      if (type === 'assistant/message' && !data.interrupted) {
+        const text = data.message?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+        const images = text.matchAll(/!\[[^\]\n]*\]\(<?(https:\/\/[^\s)>]+)>?\)/g)
+        for (const [, url] of images) {
+          if (webImageTurn.urls.has(url)) webImageTurn.published = true
+        }
+      }
+    })
+    ctx.inject(['systemPrompt'], (scoped) => {
+      scoped.effect(() => scoped.systemPrompt.context({
+        name: 'dsh-longing',
+        order: 10320,
+        text: (context) => {
+          if (!matchesSession(context)) return ''
+          const { status } = consoleSnapshot(true)
+          const current = JSON.stringify({ 地点: status.location, 服装: status.outfit, 任务: status.task })
+          const life = status.location || status.outfit || status.task ? `当前角色状态（以此为准）：${current}` : ''
+          const mood = settings().enabled
+            ? refreshBlock('web', { ...state, scene: '' }).replace(/^这会儿的处境：[^\n]*\n?/gm, '')
+            : ''
+          return [life, mood].filter(Boolean).join('\n\n')
+        },
+        interpolate: false,
+      }), 'dsh-longing.prompt')
+      logger.info('[dsh-longing] 会话提示已注册：' + targetSessionId)
+    })
   }
-  tryRegisterWeb()
 
   /**
    * 只认「主人私聊」的会话。
@@ -1487,6 +1725,7 @@ export function apply(ctx, configIn) {
    */
   let warnedNoOwnerReg = false
   function ownerSessionAllowed(exec) {
+    if (targetSessionId) return matchesSession(exec)
     const sid = exec?.agent?.session?.header?.id ?? exec?.agent?.session?.id
     const generic = globalThis.__dshLongingOwnerSessions
     const legacy = globalThis.__dshQqOwnerSessions
@@ -1508,21 +1747,8 @@ export function apply(ctx, configIn) {
     return Number(reg.get(String(sid)) ?? 0) > Date.now()
   }
 
-  // tools 服务也可能比插件晚就绪：跟面板一样重试，别一次性 return 掉
-  let toolTries = 0
-  let toolTimer = null
-  const tryRegisterTools = () => {
-    if (disposed) return
-    const tools = ctx?.get?.('tools')
-    if (!tools?.register) {
-      if (++toolTries < 15) {
-        toolTimer = setTimeout(tryRegisterTools, 2000)
-        toolTimer?.unref?.()
-      } else {
-        logger.info?.('[dsh-longing] tools 服务不可用，qq_longing 未注册（状态与面板仍可用）')
-      }
-      return
-    }
+  const mountTools = (tools, scoped) => {
+    imageToolRegistry = tools
     // 工具名不再写死 qq_longing：这个插件跟通道无关，没装 QQ 的人看到一个 qq_ 前缀的工具
     // 只会以为自己装错了；描述里写死作者的角色名，更不该出现在别人的模型面前。
     // 旧名 qq_longing 在勾了 qq 通道时继续注册成别名，dsh-qq 的提示词不用改。
@@ -1590,6 +1816,7 @@ export function apply(ctx, configIn) {
           required: ['action'],
         },
         async execute(args, exec) {
+          if (targetSessionId && !matchesSession(exec)) return { ok: false, text: '会话未启用暗涌。' }
           const action = String(args?.action ?? 'get')
           const isOwner = settings().ownerOnly === false || ownerSessionAllowed(exec)
           // get 也收进闸门：群聊里问一句「你现在什么状态」，不该把七个私密数字摆出来。
@@ -1654,8 +1881,7 @@ export function apply(ctx, configIn) {
           if (action === 'thought') {
             const t = String(args?.text ?? '').trim()
             if (!t) return { ok: false, text: '写点什么再记。' }
-            diary = addThought(diary, t, Date.now())
-            saveDiary()
+            if (!recordDiaryThought(t)) return { ok: false, text: '日记未能保存到磁盘。' }
             return { ok: true, text: '记下了。' }
           }
           if (action === 'event') {
@@ -1708,13 +1934,34 @@ export function apply(ctx, configIn) {
     if (chs.includes('qq') && toolName !== 'qq_longing') toolNames.push('qq_longing')
     for (const n of toolNames) {
       try {
-        tools.register({ name: n, ...toolDef })
+        if (!scoped) {
+          tools.register({ name: n, ...toolDef })
+          continue
+        }
+        const { parameters, ...definition } = toolDef
+        const properties = Object.fromEntries(Object.entries(parameters.properties).map(
+          ([key, schema]) => [key, { ...schema, required: parameters.required.includes(key) }],
+        ))
+        scoped.effect(() => tools.register({
+          name: n,
+          ...definition,
+          parameters: properties,
+          output: {
+            schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true },
+            render: (_args, result) => result.text ?? JSON.stringify(result),
+          },
+        }, targetSessionId ? { when: matchesSession } : {}), 'dsh-longing.tool')
+        logger.info('[dsh-longing] 工具已注册：' + n)
       } catch (e) {
         logger.warn?.(`[dsh-longing] 工具 ${n} 注册失败：${e?.message ?? e}`)
       }
     }
   }
-  tryRegisterTools()
+  if (ctx?.inject) ctx.inject(['tools'], scoped => mountTools(scoped.tools, scoped))
+  else {
+    const tools = ctx?.get?.('tools')
+    if (tools?.register) mountTools(tools)
+  }
 
   // 暴露给通道插件：一次读全，省得各自拼字符串
   globalThis.__dshLongingState = () => statePayload()
@@ -1740,7 +1987,39 @@ export function apply(ctx, configIn) {
    * 主动开口的问与答：通道插件发消息之前问一句「现在能主动吗」，
    * 说出口之后回报一笔。判定全在 proactive.js，通道那边不许再自己算。
    */
-  globalThis.__dshLongingProactive = () => proactiveGate({ cfg: settings(), state })
+  globalThis.__dshLongingCanInvite = (sessionId) =>
+    sessionId === targetSessionId && settings().nsfwEnabled === true &&
+    state.lust >= settings().sceneInviteThreshold && proactiveGate({ cfg: settings(), state }).allowed
+  globalThis.__dshLongingSceneClimax = (sessionId, key) => {
+    if (sessionId !== targetSessionId || typeof key !== 'string') return null
+    if (state.lastSceneClimax?.key === key) return state.lastSceneClimax
+    const before = state.lust
+    const factor = 1 + 0.35 * state.fatigue / 100 - 0.25 * state.lewd / 100
+    const ratio = Math.min(100, Math.max(0, settings().sceneClimaxLustDrop * factor))
+    const after = before * (1 - ratio / 100)
+    const result = { key, before, after, ratio }
+    const next = { ...state, lust: after, lastSceneClimax: result, updatedAt: Date.now() }
+    if (!writeJson(stateFile, snapState(next), logger)) return null
+    state = next
+    refreshBlock()
+    return result
+  }
+  globalThis.__dshLongingSceneInputs = (sessionId, includeAverage = false) => {
+    if (sessionId !== targetSessionId) return null
+    const cfg = settings()
+    const now = Date.now()
+    const recent = includeAverage ? history.filter(({ t, l }) => t >= now - 3600000 && t <= now && Number.isFinite(l)) : []
+    const averageLust = recent.length ? recent.reduce((sum, { l }) => sum + l, 0) / recent.length : state.lust
+    return { lust: state.lust, fatigue: state.fatigue, threshold: cfg.sceneClimaxThreshold,
+      speed: cfg.sceneClimaxSpeed, count: Math.round(cfg.sceneClimaxCount), autoCount: cfg.sceneClimaxAutoCount, averageLust }
+  }
+  globalThis.__dshLongingProactive = (sessionId, { conversation = false } = {}) => {
+    if (sessionId !== undefined && sessionId !== targetSessionId) return null
+    if (sessionId !== undefined && globalThis.__angelSceneStatus?.(sessionId)?.phase === 'active') {
+      return { allowed: false, reason: 'scene' }
+    }
+    return proactiveGate({ cfg: settings(), state, conversation })
+  }
   /**
    * 安全词：通道插件认消息时用这个，不然面板里改「安全词」谁都不认。
    * 以前这个键在 longing 里没有读取点、dsh-qq 那边是硬编码正则。
@@ -1751,11 +2030,14 @@ export function apply(ctx, configIn) {
   globalThis.__dshLongingBehavior = () => behaviorOf(state, settings())
   /** 主动发图：判据 + 记一笔（通道插件真的把图发出去之后调） */
   globalThis.__dshLongingImageGate = () => imageGate({ cfg: settings(), state })
-  globalThis.__dshLongingMarkImage = (info = null) => {
-    state = normalizeState({ ...state, ...noteImage({ state, now: Date.now(), info }) })
-    state.updatedAt = Date.now()
-    writeJson(stateFile, snapState(), logger)
-    refreshBlock()
+  globalThis.__dshLongingMarkImage = markImage
+  function markImage(info = null) {
+    const now = Date.now()
+    const next = normalizeState({ ...state, ...noteImage({ state, now, info }), updatedAt: now })
+    if (writeJson(stateFile, snapState(next), logger)) {
+      state = next
+      refreshBlock()
+    }
     return imageGate({ cfg: settings(), state })
   }
   globalThis.__dshLongingMarkInitiate = (info = null) => {

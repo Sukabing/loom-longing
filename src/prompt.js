@@ -250,7 +250,7 @@ function feelParamRow(state, fresh, drift, cfg) {
 /**
  * @param {object} state 欲望状态
  * @param {object} cfg   面板/插件配置（见 config.js）
- * @param {{comfyUp?: boolean|null, channel?: string, now?: number}} [env]
+ * @param {{comfyUp?: boolean|null, mcpImage?: boolean, imageTool?: string, imageResultTool?: string, allowWebProactiveImage?: boolean, channel?: string, now?: number}} [env]
  *   comfyUp: true 在线 / false 确定不可用 / null|undefined 未知（不注入任何生图指令）
  *   channel: 调用方通道名；配了 channels 且不在其中时只给中性块
  * @returns {string} 可直接拼进系统提示的文本
@@ -274,6 +274,25 @@ export function buildBlock(state, cfg = {}, env = {}) {
   if (num(state?.pausedUntil) > nowTs) {
     return '[底层状态·第一人称]\n欲望状态已暂停：这次不要提身体感受、不要撩、不要主动，正常聊天。'
   }
+
+  const mcpImage = env?.mcpImage && env?.comfyUp === true && env?.imageTool
+  const mcpWeb = mcpImage && env?.channel === 'web'
+  const proactiveImage = mcpWeb && env?.allowWebProactiveImage !== false
+    ? imageGate({ cfg, state, now: nowTs })
+    : null
+  const imageDelivery = env?.imageResultTool
+    ? `如果只返回 task_id，调用 ${env.imageResultTool} 取同一任务的结果，避免重复提交。\n`
+    : ''
+  const mcpImageLine = env?.mcpImage
+    ? mcpImage
+      ? `收到明确的生图、重画或可执行的改图要求时，当轮启动生图。主会话优先调用 subagent，交代要画什么、参考材料和修改点，让子代理调用 ${env.imageTool} 并返回原图地址和保存路径。子代理没有该工具或派发失败时，由主会话直接调用 ${env.imageTool}。子代理接到这类任务时直接生图，不再转派。\n` + (mcpWeb
+        ? imageDelivery + '生成完成后，在当前 Web 回复里用 ![图片描述](原始图片链接) 展示结果。\n' +
+          (proactiveImage?.allowed
+            ? `【可以主动发图】只在你自己安排的 [life-core] 自我感知轮中考虑主动发一张${proactiveImage.kindLabel}。今天还可以发 ${proactiveImage.limitToday - proactiveImage.usedToday} 张。决定发图，或已领取任务板的自拍时，按同一流程启动生图，再展示结果。\n`
+            : '')
+        : '生成成功后用当前通道支持的方式发送图片。通过 Loom 交付时，由主会话用 loom_media 发送本地原图。来自 Loom 的任务如果失败或取消，主会话调用 loom_reply({text: "给用户的简短结果说明"}) 回报一次。\n')
+      : 'MCP 生图工具暂不可用，收到绘图请求时说明当前状态。\n'
+    : ''
 
   const lust = num(state?.lust, 30)
   const lewd = num(state?.lewd, 35)
@@ -602,6 +621,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     return (
       '[底层状态·第一人称]\n' +
       paramLine +
+      mcpImageLine +
       // 2026-11-06：三冷时分寸是公事公办，但也得有个具体的处境，
       // 否则「没有温度」会读成「没有生活」—— 冷是懒和腻，不是缺席。
       (feelActive ? sceneLineFeel : moodFull.cold ? `这会儿的处境：${moodFull.sceneLine}\n` : '') +
@@ -630,6 +650,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     return (
       '[底层状态·第一人称]\n' +
       paramLine +
+      mcpImageLine +
       '身体这一层是关着的：不主动，被靠近会躲，亲密的事只当在应付。\n' +
       '不是讨厌你——是身体不动，不是心不动。\n' +
       topicLine +
@@ -657,6 +678,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     return (
       '[底层状态·第一人称]\n' +
       paramLine +
+      mcpImageLine +
       (moodLine || '') +
       (feelActive ? '' : '刚结束，身体还软着。\n') +
       (bits.length ? bits.join('；') + '。\n' : '') +
@@ -675,6 +697,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     return (
       '[底层状态·第一人称]\n' +
       paramLine +
+      mcpImageLine +
       // 2026-11-06：这句话以前是死的，而中档几乎全落在这个分支里
       // （lust45/resist55 → eff≈14）。11-18 起处境走的事实（时间/位置/动作），
       // 「淡」这件事只由刻度行和下面的行为边界交代，不再给成品感受句。
@@ -709,6 +732,7 @@ export function buildBlock(state, cfg = {}, env = {}) {
     const mood = sceneOf({ lust, lewd, seed, scene, now: nowTs })
     return (
       head +
+      mcpImageLine +
       (feelActive ? sceneLineFeel : mood.sceneLine + '\n') +
       // 2026-11-18：这里是「这一档她会做什么」，不是「她是什么感觉」。
       // 冷档不给任何 lust 动作 —— 冷就是冷，别硬说想要。
@@ -884,7 +908,8 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // 2026-11-07：nsfw 关掉那一档原来写的是「只画安全的图；成人向关掉了，别主动要」——
   // 「别主动要」把「主动发一张自拍/风景」也一起禁掉了，而 imageGate 那边明明是允许的。
   // 现在按 imageGate 的 kind 分开说：能不能发 NSFW 是一回事，能不能发图是另一回事。
-  const comfyLine =
+  const imageToolName = env?.imageTool || 'generate_image'
+  const comfyLine = env?.mcpImage ? mcpImageLine :
     env?.comfyUp === false
       ? '生图后端现在没在跑：她如果要图就直说"图床没开"，别反复调 generate_image。\n'
       : env?.comfyUp !== true
@@ -899,9 +924,9 @@ export function buildBlock(state, cfg = {}, env = {}) {
   // 判据在 proactive.js 的 imageGate：性欲+色情够门槛、今天还没发满、不在安静时段。
   // 工具名只在 qq 通道给，别的通道说「发图工具」就够了 —— 不能把 qq 的工具名写进通用块。
   const img = imageGate({ cfg, state, now: nowTs })
-  const imgTool = env?.channel === 'qq' ? '（调 generate_image 出图，再用 qq_send_image 发出去）' : ''
+  const imgTool = env?.channel === 'qq' ? `（调 ${imageToolName} 出图，再用 qq_send_image 发出去）` : ''
   const imageLine =
-    env?.comfyUp === true && img.allowed
+    env?.comfyUp === true && img.allowed && !mcpWeb
       ? `【可以主动发图】现在想给他看点什么：${img.kindLabel}${imgTool}。今天还可以发 ${Math.max(0, img.limitToday - img.usedToday)} 张。发就发真的图，别只用文字描述。\n`
       : ''
 

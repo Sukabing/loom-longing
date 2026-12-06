@@ -38,6 +38,8 @@ export function validatePatch(patch = {}) {
 
 export const ConfigSchema = Schema.object({
   enabled: Schema.boolean().default(true).description('总开关'),
+  webManagement: Schema.boolean().default(false).description('启用浏览器管理面板'),
+  targetSessionId: Schema.string().default('').description('DSH 会话 ID，限定提示和工具的作用范围'),
 
   // ── 通道绑定（多选）──
   channels: Schema.array(Schema.string())
@@ -195,6 +197,12 @@ export const ConfigSchema = Schema.object({
     .description('低于该性欲值时她不会主动开口（性欲的时间地板是 30，最高峰也就 55 上下，所以默认 45 —— 原来写 60 等于永远不主动）'),
 
   // ── 强度门槛 ──
+  sceneClimaxLustDrop: Schema.number().min(0).max(100).default(30).description('亲密场景高潮后性欲的基础下降百分比'),
+  sceneInviteThreshold: Schema.number().min(0).max(100).default(60).description('安格尔主动发起亲密邀请的性欲门槛'),
+  sceneClimaxSpeed: Schema.number().min(0.25).max(3).default(1).description('亲密场景进度增长倍率'),
+  sceneClimaxCount: Schema.number().min(1).max(3).step(1).default(1).description('亲密场景手动次数上限'),
+  sceneClimaxAutoCount: Schema.boolean().default(false).description('按最近一小时平均性欲决定场景次数上限'),
+  sceneClimaxThreshold: Schema.number().min(10).max(100).default(70).description('亲密场景高潮阈值'),
   explicitThreshold: Schema.number().min(0).max(100).default(55).description('露骨门槛'),
   imageThreshold: Schema.number()
     .min(0)
@@ -263,7 +271,9 @@ export const ConfigSchema = Schema.object({
     .default('')
     .description('额外人设补丁：写在这里的话会跟欲望状态一起注入（可留空）'),
 
-  // ── 生图后端（ComfyUI）──
+  // ── 生图后端 ──
+  mcpImageServer: Schema.string().default('').description('DSH MCP 生图服务器名，留空使用 ComfyUI'),
+  mcpImageTool: Schema.string().default('').description('MCP 生图工具的注册全名，留空按工具名识别'),
   comfyEnabled: Schema.boolean().default(true).description('启用生图后端探测'),
   comfyBaseUrl: Schema.string().default('http://127.0.0.1:8188').description('ComfyUI 地址'),
   comfyAutoLaunch: Schema.boolean().default(false).description('检测不到时自动拉起 ComfyUI'),
