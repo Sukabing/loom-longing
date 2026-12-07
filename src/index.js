@@ -1236,16 +1236,22 @@ export function apply(ctx, configIn) {
   if (typeof timer?.unref === 'function') timer.unref()
   ctx?.on?.('dispose', () => clearInterval(timer))
 
-  function consoleSnapshot(forPrompt = false) {
+  // 取数按调用方会话（2026-12-07）：公寓快照只认它绑定的会话（拿不到就回落日程地点），
+  // 日程快照认会话门禁；写死 targetSessionId 会让简介永远停在旧会话的卧室。
+  // 无调用方（面板/提示）时回落 targetSessionId。兼容旧签名：首参为 boolean 时按 {forPrompt} 解释。
+  function consoleSnapshot(sessionIdOrOptions, maybeOptions) {
+    const legacy = typeof sessionIdOrOptions === 'boolean'
+    const sessionId = (legacy ? '' : String(sessionIdOrOptions ?? '').trim()) || targetSessionId
+    const { forPrompt = false } = legacy ? { forPrompt: sessionIdOrOptions } : (maybeOptions ?? {})
     let environment = null
     let schedule = null
     try {
-      environment = globalThis.__angelWorldSnapshot?.(targetSessionId) ?? null
+      environment = globalThis.__angelWorldSnapshot?.(sessionId) ?? null
     } catch (error) {
       logger.warn?.('[dsh-longing] 读取虚拟环境失败：' + String(error))
     }
     try {
-      schedule = globalThis.__dshDailyScheduleSnapshot?.(targetSessionId, { forPrompt }) ?? null
+      schedule = globalThis.__dshDailyScheduleSnapshot?.(sessionId, { forPrompt }) ?? null
     } catch (error) {
       logger.warn?.('[dsh-longing] 读取日程失败：' + String(error))
     }
@@ -1275,11 +1281,10 @@ export function apply(ctx, configIn) {
     return ids
   }
   const consoleStatus = (id) => {
-    if (!id) return consoleSnapshot(true).status
     const ids = loomBoundSessionIds()
-    // 只读到 targetSessionId（state 文件没读到）时按老行为放宽，别让状态再断一次
-    if (ids.size <= 1) return consoleSnapshot(true).status
-    return ids.has(id) ? consoleSnapshot(true).status : null
+    // 无调用方（面板/提示）或绑定状态不可读时回落配置的 targetSessionId（老行为保命）
+    if (!id || ids.size <= 1) return consoleSnapshot(targetSessionId, { forPrompt: true }).status
+    return ids.has(id) ? consoleSnapshot(id, { forPrompt: true }).status : null
   }
   if (targetSessionId) {
     globalThis.__dshLongingConsoleStatus = consoleStatus
@@ -1696,7 +1701,7 @@ export function apply(ctx, configIn) {
         order: 10320,
         text: (context) => {
           if (!matchesSession(context)) return ''
-          const { status } = consoleSnapshot(true)
+          const { status } = consoleSnapshot(targetSessionId, { forPrompt: true })
           const current = JSON.stringify({ 地点: status.location, 服装: status.outfit, 任务: status.task })
           const life = status.location || status.outfit || status.task ? `当前角色状态（以此为准）：${current}` : ''
           const mood = settings().enabled
