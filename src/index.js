@@ -1192,16 +1192,22 @@ export function apply(ctx, configIn) {
   if (typeof timer?.unref === 'function') timer.unref()
   ctx?.on?.('dispose', () => clearInterval(timer))
 
-  function consoleSnapshot(forPrompt = false) {
+  // 取数按调用方会话（2026-12-07）：公寓快照只认它绑定的会话（拿不到就回落日程地点），
+  // 日程快照认会话门禁；写死 targetSessionId 会让简介永远停在旧会话的卧室。
+  // 无调用方（面板/提示）时回落 targetSessionId。兼容旧签名：首参为 boolean 时按 {forPrompt} 解释。
+  function consoleSnapshot(sessionIdOrOptions, maybeOptions) {
+    const legacy = typeof sessionIdOrOptions === 'boolean'
+    const sessionId = (legacy ? '' : String(sessionIdOrOptions ?? '').trim()) || targetSessionId
+    const { forPrompt = false } = legacy ? { forPrompt: sessionIdOrOptions } : (maybeOptions ?? {})
     let environment = null
     let schedule = null
     try {
-      environment = globalThis.__angelWorldSnapshot?.(targetSessionId) ?? null
+      environment = globalThis.__angelWorldSnapshot?.(sessionId) ?? null
     } catch (error) {
       logger.warn?.('[dsh-longing] 读取虚拟环境失败：' + String(error))
     }
     try {
-      schedule = globalThis.__dshDailyScheduleSnapshot?.(targetSessionId, { forPrompt }) ?? null
+      schedule = globalThis.__dshDailyScheduleSnapshot?.(sessionId, { forPrompt }) ?? null
     } catch (error) {
       logger.warn?.('[dsh-longing] 读取日程失败：' + String(error))
     }
@@ -1210,7 +1216,32 @@ export function apply(ctx, configIn) {
     return { environment, schedule, status, task }
   }
 
-  const consoleStatus = (id) => id && id === targetSessionId ? consoleSnapshot(true).status : null
+  // [loom-status-fix 2026-12-06] loom 绑的会话和 targetSessionId 不是同一个：
+  // loom 用 autoSession 自动建会话，id 会变；targetSessionId 是写死在
+  // cordis.patch.yml 里的常量。原来这里要求 id === targetSessionId，于是
+  // loom 一调就拿到 null，外层抛「Longing 暂无地点或任务」，简介永远不更新。
+  // 改成：认 targetSessionId + loom-agent-state.json 里当前绑定的会话。
+  // 这个函数只挂在 globalThis 上给 loom-agent 调，别处不调它。
+  const loomBoundSessionIds = () => {
+    const ids = new Set()
+    if (targetSessionId) ids.add(targetSessionId)
+    try {
+      const fp = join(homedir(), '.dsh', 'loom-agent-state.json')
+      const parsed = JSON.parse(readFileSync(fp, 'utf8'))
+      const bindings = parsed && typeof parsed === 'object' ? parsed.bindings : null
+      for (const b of Object.values(bindings ?? {})) {
+        const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : ''
+        if (sid) ids.add(sid)
+      }
+    } catch { /* 读不到就只认 targetSessionId，下面另有放宽 */ }
+    return ids
+  }
+  const consoleStatus = (id) => {
+    const ids = loomBoundSessionIds()
+    // 无调用方（面板/提示）或绑定状态不可读时回落配置的 targetSessionId（老行为保命）
+    if (!id || ids.size <= 1) return consoleSnapshot(targetSessionId, { forPrompt: true }).status
+    return ids.has(id) ? consoleSnapshot(id, { forPrompt: true }).status : null
+  }
   if (targetSessionId) {
     globalThis.__dshLongingConsoleStatus = consoleStatus
     ctx?.on?.('dispose', () => {
@@ -1568,7 +1599,7 @@ export function apply(ctx, configIn) {
           const session = agent?.session
           const id = session?.header?.id ?? session?.id
           if (id !== targetSessionId || session?.header?.origin === 'subagent' || session?.header?.delegationDepth) return ''
-          const { status } = consoleSnapshot(true)
+          const { status } = consoleSnapshot(targetSessionId, { forPrompt: true })
           if (!status.location && !status.outfit && !status.task) return ''
           return '当前角色状态（以此为准）：' + JSON.stringify({ 地点: status.location, 服装: status.outfit, 任务: status.task })
         },
